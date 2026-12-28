@@ -2,6 +2,7 @@
 import unittest
 
 import gsaw
+import search_providers as sp
 
 
 class SummarizeTests(unittest.TestCase):
@@ -64,8 +65,9 @@ class CoreTests(unittest.TestCase):
         self.assertTrue(gsaw.host_in_allowlist("https://example.com/c.pdf", allow))
 
     def test_search_seam_no_keys_is_offline_empty(self):
-        cfg = gsaw.SearchConfig(engines=("serpapi", "brave", "searxng"))
-        self.assertEqual(gsaw.search("site:x filetype:pdf", cfg), [])
+        # order limited to a provider with no key -> nothing available, offline []
+        cfg = sp.ProviderConfig(order=("serpapi",))
+        self.assertEqual(gsaw.search_all("site:x filetype:pdf", cfg), [])
 
     def test_guess_ext(self):
         self.assertEqual(gsaw.guess_ext("https://x/a/b.PDF?z=1"), "pdf")
@@ -75,22 +77,15 @@ class CoreTests(unittest.TestCase):
 
 
 class SearchAllTests(unittest.TestCase):
-    def test_dedups_and_early_stops(self):
-        pages = {0: ["a", "b"], 100: ["b"]}  # 200+ -> [] (two empties -> stop)
-        calls = {"n": 0}
-
-        def fake(query, cfg, start=0):
-            calls["n"] += 1
-            return pages.get(start, [])
-
-        orig = gsaw.search
-        gsaw.search = fake
+    def test_search_all_maps_and_dedups_links(self):
+        orig = sp.search
+        sp.search = lambda q, cfg=None, max_results=20: [
+            {"link": "https://x/a"}, {"link": "https://x/a"}, {"link": "https://x/b"}]
         try:
-            out = gsaw.search_all("q", gsaw.SearchConfig(), max_pages=5, sleep_s=0)
+            out = gsaw.search_all("q", sp.ProviderConfig())
         finally:
-            gsaw.search = orig
-        self.assertEqual(out, ["a", "b"])   # dup page then empty, no over-collect
-        self.assertEqual(calls["n"], 3)     # stopped after 2 consecutive empties
+            sp.search = orig
+        self.assertEqual(out, ["https://x/a", "https://x/b"])
 
 
 if __name__ == "__main__":

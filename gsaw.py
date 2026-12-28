@@ -40,6 +40,8 @@ from io import BytesIO
 from pathlib import Path
 from urllib.parse import urlparse
 
+import search_providers as sp
+
 try:
     import requests
 except Exception:  # pragma: no cover - requests is required for live runs only
@@ -278,114 +280,8 @@ def extract_text(content: bytes, ext: str) -> str:
 
 # --- Search seam (pluggable; keys from env/flags only) ------------------------
 
-@dataclass
-class SearchConfig:
-    serpapi_key: str = ""
-    brave_key: str = ""
-    searxng_url: str = ""
-    engines: tuple = ("serpapi",)
-    proxy: str = ""
-
-    @classmethod
-    def from_env(cls) -> "SearchConfig":
-        return cls(
-            serpapi_key=os.environ.get("GSAW_SERPAPI_KEY", ""),
-            brave_key=os.environ.get("GSAW_BRAVE_KEY", ""),
-            searxng_url=os.environ.get("GSAW_SEARXNG_URL", ""),
-        )
-
-
-def _proxies(cfg: SearchConfig):
+def _proxies(cfg):
     return {"http": cfg.proxy, "https": cfg.proxy} if cfg.proxy else None
-
-
-def serpapi_search(query: str, cfg: SearchConfig, start: int = 0) -> list[str]:
-    if not cfg.serpapi_key or requests is None:
-        return []
-    params = {"engine": "google", "q": query, "start": start, "num": 100,
-              "api_key": cfg.serpapi_key, "output": "json"}
-    try:
-        r = requests.get("https://serpapi.com/search.json", params=params,
-                         timeout=30, proxies=_proxies(cfg))
-        r.raise_for_status()
-        data = r.json()
-    except Exception as e:  # noqa: BLE001
-        print(f"[gsaw] serpapi error: {e}")
-        return []
-    return [i["link"] for i in data.get("organic_results", []) if i.get("link")]
-
-
-def brave_search(query: str, cfg: SearchConfig, start: int = 0) -> list[str]:
-    if not cfg.brave_key or requests is None:
-        return []
-    headers = {"Accept": "application/json", "X-Subscription-Token": cfg.brave_key}
-    params = {"q": query, "count": 20, "offset": start // 20}
-    try:
-        r = requests.get("https://api.search.brave.com/res/v1/web/search",
-                         headers=headers, params=params, timeout=20, proxies=_proxies(cfg))
-        r.raise_for_status()
-        data = r.json()
-    except Exception as e:  # noqa: BLE001
-        print(f"[gsaw] brave error: {e}")
-        return []
-    return [it.get("url") for it in data.get("web", {}).get("results", []) if it.get("url")]
-
-
-def searxng_search(query: str, cfg: SearchConfig, start: int = 0) -> list[str]:
-    if not cfg.searxng_url or requests is None:
-        return []
-    params = {"q": query, "format": "json", "pageno": (start // 10) + 1}
-    try:
-        r = requests.get(f"{cfg.searxng_url.rstrip('/')}/search", params=params,
-                         timeout=20, proxies=_proxies(cfg))
-        r.raise_for_status()
-        data = r.json()
-    except Exception as e:  # noqa: BLE001
-        print(f"[gsaw] searxng error: {e}")
-        return []
-    return [it.get("url") for it in data.get("results", []) if it.get("url")]
-
-
-def duckduckgo_search(query: str, cfg: SearchConfig, start: int = 0) -> list[str]:
-    if requests is None or BeautifulSoup is None:
-        return []
-    try:
-        r = requests.post("https://html.duckduckgo.com/html/", data={"q": query},
-                          headers={"User-Agent": "Mozilla/5.0"}, timeout=15,
-                          proxies=_proxies(cfg))
-        r.raise_for_status()
-        soup = BeautifulSoup(r.text, "html.parser")
-    except Exception as e:  # noqa: BLE001
-        print(f"[gsaw] duckduckgo error: {e}")
-        return []
-    out = []
-    for a in soup.find_all("a", class_="result__a"):
-        href = a.get("href")
-        if href:
-            out.append(href)
-    return out
-
-
-_ENGINES = {
-    "serpapi": serpapi_search, "brave": brave_search,
-    "searxng": searxng_search, "duckduckgo": duckduckgo_search,
-}
-
-
-def search(query: str, cfg: SearchConfig, start: int = 0) -> list[str]:
-    """Run the query through each enabled engine; merged, de-duplicated, in order."""
-    seen: set[str] = set()
-    out: list[str] = []
-    for name in cfg.engines:
-        fn = _ENGINES.get(name)
-        if fn is None:
-            continue
-        for link in fn(query, cfg, start):
-            link = (link or "").strip()
-            if link and link not in seen:
-                seen.add(link)
-                out.append(link)
-    return out
 
 
 # --- Scope + download ---------------------------------------------------------
@@ -491,25 +387,16 @@ def _safe_name(url: str) -> str:
     return name or "file"
 
 
-def search_all(query: str, cfg: SearchConfig, max_pages: int = 3,
-               sleep_s: float = 1.0) -> list[str]:
-    """Paginate a query across the enabled engines, stopping after two
-    consecutive pages that add nothing new (the lineage's early-termination)."""
+def search_all(query: str, cfg, max_results: int = 100) -> list[str]:
+    """Run the query through the active provider (SerpAPI / Tavily / Brave /
+    DuckDuckGo by key, with fallback) and return de-duplicated result URLs."""
     seen: set[str] = set()
     out: list[str] = []
-    empty = 0
-    for page in range(max_pages):
-        new = [u for u in search(query, cfg, start=page * 100) if u not in seen]
-        if new:
-            empty = 0
-            for u in new:
-                seen.add(u)
-                out.append(u)
-        else:
-            empty += 1
-            if empty >= 2:
-                break
-        time.sleep(sleep_s)
+    for r in sp.search(query, cfg, max_results=max_results):
+        link = (r.get("link") or "").strip()
+        if link and link not in seen:
+            seen.add(link)
+            out.append(link)
     return out
 
 
@@ -558,9 +445,8 @@ def _run_exiftool_batch(files_dir: Path, rows: list) -> None:
             row.Findings = (row.Findings + " | " if row.Findings else "") + "; ".join(extras)
 
 
-def run(domain: str, cfg: SearchConfig, outdir, apex_domains=None,
-        sensitive: bool = True, sleep_s: float = 1.0, max_pages: int = 3,
-        save_files: bool = True) -> Path:
+def run(domain: str, cfg, outdir, apex_domains=None,
+        sensitive: bool = True, save_files: bool = True) -> Path:
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     providers = load_platforms()
@@ -572,10 +458,10 @@ def run(domain: str, cfg: SearchConfig, outdir, apex_domains=None,
     found: list[str] = []
     sensitive_map: dict[str, str] = {}
     for ext in FILETYPES:
-        found += search_all(f"site:{domain} filetype:{ext}", cfg, max_pages, sleep_s)
+        found += search_all(f"site:{domain} filetype:{ext}", cfg)
     if sensitive:
         for dork in SENSITIVE_DORKS:
-            for link in search_all(f"site:{domain} {dork}", cfg, max_pages, sleep_s):
+            for link in search_all(f"site:{domain} {dork}", cfg):
                 sensitive_map.setdefault(link, dork)
         found += list(sensitive_map)
 
@@ -648,34 +534,27 @@ def main(argv=None) -> int:
                     "authorized use).")
     p.add_argument("--domain", required=True, help="Target domain, e.g. example.com")
     p.add_argument("--out", default="./gsaw_out", help="Output directory.")
-    p.add_argument("--engines", default="serpapi",
-                   help="Comma list: serpapi,brave,searxng,duckduckgo (default serpapi).")
-    p.add_argument("--serpapi-key", default="", help="Else GSAW_SERPAPI_KEY env.")
-    p.add_argument("--brave-key", default="", help="Else GSAW_BRAVE_KEY env.")
-    p.add_argument("--searxng-url", default="", help="Else GSAW_SEARXNG_URL env.")
+    p.add_argument("--engines", default="",
+                   help="Provider preference order, comma list: "
+                        "serpapi,tavily,brave,duckduckgo,searxng (default: built-in order).")
+    p.add_argument("--serpapi-key", default="", help="Else SERPAPI_KEY env.")
+    p.add_argument("--tavily-key", default="", help="Else TAVILY_API_KEY env.")
+    p.add_argument("--brave-key", default="", help="Else BRAVE_API_KEY env.")
+    p.add_argument("--searxng-url", default="", help="Else SEARXNG_URL env (basic).")
     p.add_argument("--proxy", default="", help="Proxy URL for all requests.")
-    p.add_argument("--max-pages", type=int, default=3,
-                   help="Max result pages per query (early-stops on empties; default 3).")
     p.add_argument("--no-sensitive", action="store_true", help="Skip the dork pass.")
     p.add_argument("--no-save-files", action="store_true",
                    help="Do not save downloaded documents to disk (skips exiftool too).")
     args = p.parse_args(argv)
 
-    cfg = SearchConfig.from_env()
-    cfg.engines = tuple(e.strip() for e in args.engines.split(",") if e.strip())
-    if args.serpapi_key:
-        cfg.serpapi_key = args.serpapi_key
-    if args.brave_key:
-        cfg.brave_key = args.brave_key
-    if args.searxng_url:
-        cfg.searxng_url = args.searxng_url
-    cfg.proxy = args.proxy
-
-    if "serpapi" in cfg.engines and not cfg.serpapi_key:
-        print("[gsaw] note: serpapi selected but no key (GSAW_SERPAPI_KEY); "
-              "that engine will return nothing.")
+    order = tuple(e.strip() for e in args.engines.split(",") if e.strip()) or None
+    cfg = sp.ProviderConfig(serpapi_key=args.serpapi_key, tavily_key=args.tavily_key,
+                            brave_key=args.brave_key, searxng_url=args.searxng_url,
+                            proxy=args.proxy, order=order)
+    active = sp.active_provider(cfg)
+    print(f"[gsaw] search provider: {active or 'NONE (no key set; DuckDuckGo needs none)'}")
     run(args.domain, cfg, args.out, sensitive=not args.no_sensitive,
-        max_pages=args.max_pages, save_files=not args.no_save_files)
+        save_files=not args.no_save_files)
     return 0
 
 
