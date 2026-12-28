@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+gsaw_out/
+*_recon/
