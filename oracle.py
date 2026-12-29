@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Shared search-provider seam for the suite.
+"""Shared oracle seam for the suite.
 
-One search() fans a logical (Google-style) query to whichever provider's API key
+One divine() fans a logical (Google-style) query to whichever provider's API key
 is present, in preference order, with fallback when the preferred one is absent or
 errors. This is the redundancy layer: lose SerpAPI, and Tavily (or Brave/DDG)
 keeps the pipeline running, no code change, just a different key in the env.
@@ -44,7 +44,7 @@ try:
 except Exception:
     BeautifulSoup = None
 
-DEFAULT_ORDER = ("serpapi", "serper", "tavily", "brave", "exa", "parallel",
+DEFAULT_ORACLES = ("serpapi", "serper", "tavily", "brave", "exa", "parallel",
                  "firecrawl", "tinyfish", "duckduckgo", "searxng")
 
 
@@ -56,7 +56,7 @@ def _env(*names: str) -> str:
     return ""
 
 
-class ProviderConfig:
+class OracleConfig:
     """Which providers are usable and in what order. Keys default from the env."""
 
     def __init__(self, serpapi_key="", tavily_key="", brave_key="", searxng_url="",
@@ -73,7 +73,7 @@ class ProviderConfig:
                                                    "GSAW_FIRECRAWL_KEY")
         self.tinyfish_key = tinyfish_key or _env("TINYFISH_API_KEY", "GSAW_TINYFISH_KEY")
         self.proxy = proxy
-        self.order = tuple(order) if order else DEFAULT_ORDER
+        self.order = tuple(order) if order else DEFAULT_ORACLES
 
     def available(self) -> list[str]:
         """Providers with a usable key (DuckDuckGo is keyless), in preference order."""
@@ -151,7 +151,7 @@ def _domain_label(domain: str) -> str:
     return parts[0] if parts else ""
 
 
-def tavily_translate(query: str) -> tuple[str, list[str]]:
+def divine_translate(query: str) -> tuple[str, list[str]]:
     """Map a Google-style query to (tavily_query, include_domains). site: becomes
     include_domains, reduced to the registrable domain (any '/path' is dropped here and
     re-applied by the caller's host/path scope step). filetype:/inurl:/intitle:/ext:
@@ -201,7 +201,7 @@ def _serpapi(query, cfg, max_results):
         r.raise_for_status()
         data = r.json()
     except Exception as e:  # noqa: BLE001
-        print(f"[search] serpapi error: {e}")
+        print(f"[oracle] serpapi error: {e}")
         return False, []
     return True, [_norm(i.get("link"), i.get("title"), i.get("snippet"))
                   for i in data.get("organic_results", []) if i.get("link")]
@@ -210,9 +210,9 @@ def _serpapi(query, cfg, max_results):
 def _tavily(query, cfg, max_results):
     if not cfg.tavily_key or requests is None:
         return False, []
-    q, domains = tavily_translate(query)
+    q, domains = divine_translate(query)
     if not q:
-        print("[search] tavily: query empty after operator strip; skipping")
+        print("[oracle] tavily: query empty after operator strip; skipping")
         return False, []
     body = {"query": q, "search_depth": "basic",
             "max_results": max(5, min(max_results, 20)), "include_answer": False}
@@ -226,7 +226,7 @@ def _tavily(query, cfg, max_results):
         r.raise_for_status()
         data = r.json()
     except Exception as e:  # noqa: BLE001
-        print(f"[search] tavily error: {e}")
+        print(f"[oracle] tavily error: {e}")
         return False, []
     return True, [_norm(i.get("url"), i.get("title"), i.get("content"))
                   for i in data.get("results", []) if i.get("url")]
@@ -249,7 +249,7 @@ def _brave(query, cfg, max_results):
             r.raise_for_status()
             data = r.json()
         except Exception as e:  # noqa: BLE001
-            print(f"[search] brave error: {e}")
+            print(f"[oracle] brave error: {e}")
             return False, []
         return True, [_norm(i.get("url"), i.get("title"), i.get("description"))
                       for i in data.get("web", {}).get("results", []) if i.get("url")]
@@ -269,12 +269,12 @@ def _duckduckgo(query, cfg, max_results):
     try:
         r = requests.post("https://html.duckduckgo.com/html/",
                           data={"q": _ensure_query_terms(query)},
-                          headers={"User-Agent": "Mozilla/5.0"}, timeout=15,
+                          headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"}, timeout=15,
                           proxies=_proxies(cfg))
         r.raise_for_status()
         soup = BeautifulSoup(r.text, "html.parser")
     except Exception as e:  # noqa: BLE001
-        print(f"[search] duckduckgo error: {e}")
+        print(f"[oracle] duckduckgo error: {e}")
         return False, []
     out = []
     for div in soup.find_all("div", class_="result__body"):
@@ -297,7 +297,7 @@ def _searxng(query, cfg, max_results):
         r.raise_for_status()
         data = r.json()
     except Exception as e:  # noqa: BLE001
-        print(f"[search] searxng error: {e}")
+        print(f"[oracle] searxng error: {e}")
         return False, []
     return True, [_norm(i.get("url"), i.get("title"), i.get("content"))
                   for i in (data.get("results", []) or [])[:max_results] if i.get("url")]
@@ -327,7 +327,7 @@ def _serper(query, cfg, max_results):
             r.raise_for_status()
             data = r.json()
         except Exception as e:  # noqa: BLE001
-            print(f"[search] serper error: {e}")
+            print(f"[oracle] serper error: {e}")
             break
         ran = True
         organic = data.get("organic") or []
@@ -350,9 +350,9 @@ def _exa(query, cfg, max_results):
     # returns no snippet, so request contents.highlights (free) and join them.
     if not cfg.exa_key or requests is None:
         return False, []
-    q, domains = tavily_translate(query)
+    q, domains = divine_translate(query)
     if not q:
-        print("[search] exa: query empty after operator strip; skipping")
+        print("[oracle] exa: query empty after operator strip; skipping")
         return False, []
     body = {"query": q, "numResults": min(100, max_results),
             "contents": {"highlights": True}}
@@ -366,7 +366,7 @@ def _exa(query, cfg, max_results):
         r.raise_for_status()
         data = r.json()
     except Exception as e:  # noqa: BLE001
-        print(f"[search] exa error: {e}")
+        print(f"[oracle] exa error: {e}")
         return False, []
     out = []
     for i in data.get("results", []):
@@ -386,9 +386,9 @@ def _parallel(query, cfg, max_results):
     # result's snippet is its excerpts[] (markdown), joined.
     if not cfg.parallel_key or requests is None:
         return False, []
-    q, _ = tavily_translate(query)
+    q, _ = divine_translate(query)
     if not q:
-        print("[search] parallel: query empty after operator strip; skipping")
+        print("[oracle] parallel: query empty after operator strip; skipping")
         return False, []
     body = {"search_queries": [q],
             "advanced_settings": {"max_results": max(5, min(max_results, 40))}}
@@ -400,7 +400,7 @@ def _parallel(query, cfg, max_results):
         r.raise_for_status()
         data = r.json()
     except Exception as e:  # noqa: BLE001
-        print(f"[search] parallel error: {e}")
+        print(f"[oracle] parallel error: {e}")
         return False, []
     out = []
     for i in data.get("results", []):
@@ -429,7 +429,7 @@ def _firecrawl(query, cfg, max_results):
         r.raise_for_status()
         data = r.json()
     except Exception as e:  # noqa: BLE001
-        print(f"[search] firecrawl error: {e}")
+        print(f"[oracle] firecrawl error: {e}")
         return False, []
     web = (data.get("data") or {}).get("web") or []
     return True, [_norm(i.get("url"), i.get("title"), i.get("description"))
@@ -445,9 +445,9 @@ def _tinyfish(query, cfg, max_results):
     # url/title/snippet.
     if not cfg.tinyfish_key or requests is None:
         return False, []
-    q, domains = tavily_translate(query)
+    q, domains = divine_translate(query)
     if not q:
-        print("[search] tinyfish: query empty after operator strip; skipping")
+        print("[oracle] tinyfish: query empty after operator strip; skipping")
         return False, []
     base = {"query": q}
     if domains:
@@ -462,7 +462,7 @@ def _tinyfish(query, cfg, max_results):
             r.raise_for_status()
             data = r.json()
         except Exception as e:  # noqa: BLE001
-            print(f"[search] tinyfish error: {e}")
+            print(f"[oracle] tinyfish error: {e}")
             break
         ran = True
         results = data.get("results", []) or []
@@ -480,13 +480,13 @@ def _tinyfish(query, cfg, max_results):
     return True, out[:max_results]
 
 
-_PROVIDERS = {"serpapi": _serpapi, "serper": _serper, "tavily": _tavily,
+_ORACLES = {"serpapi": _serpapi, "serper": _serper, "tavily": _tavily,
               "brave": _brave, "exa": _exa, "parallel": _parallel,
               "firecrawl": _firecrawl, "tinyfish": _tinyfish,
               "duckduckgo": _duckduckgo, "searxng": _searxng}
 
 
-def search(query: str, cfg: ProviderConfig = None, max_results: int = 20,
+def divine(query: str, cfg: OracleConfig = None, max_results: int = 20,
            provider: str = "", on_call=None) -> list[dict]:
     """Run the query through the first usable provider (by key, in preference
     order). If that provider is unavailable or errors, fall back to the next; a
@@ -496,10 +496,10 @@ def search(query: str, cfg: ProviderConfig = None, max_results: int = 20,
     `provider` forces a single provider. `on_call(name, n)` fires after each real
     provider call, for credit-ledger metering.
     """
-    cfg = cfg or ProviderConfig()
+    cfg = cfg or OracleConfig()
     order = [provider] if provider else cfg.available()
     for name in order:
-        fn = _PROVIDERS.get(name)
+        fn = _ORACLES.get(name)
         if fn is None:
             continue
         ok, results = fn(query, cfg, max_results)
@@ -510,8 +510,8 @@ def search(query: str, cfg: ProviderConfig = None, max_results: int = 20,
     return []
 
 
-def active_provider(cfg: ProviderConfig = None) -> str:
+def active_oracle(cfg: OracleConfig = None) -> str:
     """The provider that search() would use first, or '' if none."""
-    cfg = cfg or ProviderConfig()
+    cfg = cfg or OracleConfig()
     avail = cfg.available()
     return avail[0] if avail else ""

@@ -40,7 +40,7 @@ from io import BytesIO
 from pathlib import Path
 from urllib.parse import urlparse
 
-import search_providers as sp
+import oracle as orc
 
 try:
     import requests
@@ -429,7 +429,7 @@ def divine_all(query: str, cfg, max_results: int = 100) -> list[str]:
     DuckDuckGo by key, with fallback) and return de-duplicated result URLs."""
     seen: set[str] = set()
     out: list[str] = []
-    for r in sp.search(query, cfg, max_results=max_results):
+    for r in orc.divine(query, cfg, max_results=max_results):
         link = (r.get("link") or "").strip()
         if link and link not in seen:
             seen.add(link)
@@ -615,14 +615,14 @@ def ignite(argv=None) -> int:
     args = p.parse_args(argv)
 
     order = tuple(e.strip() for e in args.engines.split(",") if e.strip()) or None
-    cfg = sp.ProviderConfig(serpapi_key=args.serpapi_key, tavily_key=args.tavily_key,
+    cfg = orc.OracleConfig(serpapi_key=args.serpapi_key, tavily_key=args.tavily_key,
                             brave_key=args.brave_key, searxng_url=args.searxng_url,
                             serper_key=args.serper_key, exa_key=args.exa_key,
                             parallel_key=args.parallel_key,
                             firecrawl_key=args.firecrawl_key,
                             tinyfish_key=args.tinyfish_key,
                             proxy=args.proxy, order=order)
-    active = sp.active_provider(cfg)
+    active = orc.active_oracle(cfg)
     print(f"[gsaw] search provider: {active or 'NONE (no key set; DuckDuckGo needs none)'}")
     calcine(args.domain, cfg, args.out, sensitive=not args.no_sensitive,
         save_files=not args.no_save_files, grouped=not args.per_extension)

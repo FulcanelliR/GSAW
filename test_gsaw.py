@@ -2,7 +2,7 @@
 import unittest
 
 import gsaw
-import search_providers as sp
+import oracle as orc
 
 
 class SummarizeTests(unittest.TestCase):
@@ -95,7 +95,7 @@ class CoreTests(unittest.TestCase):
 
     def test_search_seam_no_keys_is_offline_empty(self):
         # order limited to a provider with no key -> nothing available, offline []
-        cfg = sp.ProviderConfig(order=("serpapi",))
+        cfg = orc.OracleConfig(order=("serpapi",))
         self.assertEqual(gsaw.divine_all("site:x filetype:pdf", cfg), [])
 
     def test_guess_ext(self):
@@ -107,13 +107,13 @@ class CoreTests(unittest.TestCase):
 
 class SearchAllTests(unittest.TestCase):
     def test_search_all_maps_and_dedups_links(self):
-        orig = sp.search
-        sp.search = lambda q, cfg=None, max_results=20: [
+        orig = orc.divine
+        orc.divine = lambda q, cfg=None, max_results=20: [
             {"link": "https://x/a"}, {"link": "https://x/a"}, {"link": "https://x/b"}]
         try:
-            out = gsaw.divine_all("q", sp.ProviderConfig())
+            out = gsaw.divine_all("q", orc.OracleConfig())
         finally:
-            sp.search = orig
+            orc.divine = orig
         self.assertEqual(out, ["https://x/a", "https://x/b"])
 
 

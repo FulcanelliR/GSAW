@@ -9,7 +9,7 @@ This file is vendored verbatim into each tool. Run: python -m unittest
 """
 import unittest
 
-import search_providers as sp
+import oracle as orc
 
 
 QUERY = 'site:linkedin.com/in "Acme"'
@@ -20,9 +20,9 @@ _ALL_KEYS = ("serpapi_key", "tavily_key", "brave_key", "searxng_url",
 
 
 def _only(**keys):
-    """A ProviderConfig with ONLY the named keys set, so available() is
+    """An OracleConfig with ONLY the named keys set, so available() is
     deterministic no matter which keys live in the test host's environment."""
-    cfg = sp.ProviderConfig(**keys)
+    cfg = orc.OracleConfig(**keys)
     for attr in _ALL_KEYS:
         if attr not in keys:
             setattr(cfg, attr, "")
@@ -67,16 +67,16 @@ class ConfigTests(unittest.TestCase):
         cfg = _only(serpapi_key="s", tavily_key="t")
         # duckduckgo is keyless so always present; brave/searxng absent
         self.assertEqual(cfg.available(), ["serpapi", "tavily", "duckduckgo"])
-        self.assertEqual(sp.active_provider(cfg), "serpapi")
+        self.assertEqual(orc.active_oracle(cfg), "serpapi")
 
     def test_no_serpapi_promotes_tavily(self):
         cfg = _only(tavily_key="t", brave_key="b")
-        self.assertEqual(sp.active_provider(cfg), "tavily")
+        self.assertEqual(orc.active_oracle(cfg), "tavily")
 
     def test_custom_order(self):
         cfg = _only(serpapi_key="s", tavily_key="t")
         cfg.order = ("tavily", "serpapi")
-        self.assertEqual(sp.active_provider(cfg), "tavily")
+        self.assertEqual(orc.active_oracle(cfg), "tavily")
 
     def test_keyless_only_is_duckduckgo(self):
         self.assertEqual(_only().available(), ["duckduckgo"])
@@ -90,13 +90,13 @@ class ConfigTests(unittest.TestCase):
     def test_default_order_and_registry_agree(self):
         for p in ("serpapi", "serper", "tavily", "brave", "exa", "parallel",
                   "firecrawl", "tinyfish", "duckduckgo", "searxng"):
-            self.assertIn(p, sp.DEFAULT_ORDER)
-            self.assertIn(p, sp._PROVIDERS)
+            self.assertIn(p, orc.DEFAULT_ORACLES)
+            self.assertIn(p, orc._ORACLES)
 
 
 class TranslateTests(unittest.TestCase):
     def test_site_becomes_include_domains(self):
-        q, domains = sp.tavily_translate('site:acme.com filetype:pdf "report"')
+        q, domains = orc.divine_translate('site:acme.com filetype:pdf "report"')
         self.assertEqual(domains, ["acme.com"])
         self.assertNotIn("site:", q)
         self.assertNotIn("filetype:", q)
@@ -105,7 +105,7 @@ class TranslateTests(unittest.TestCase):
         self.assertNotIn('"', q)          # exact-match quotes stripped for neural providers
 
     def test_no_operators_passthrough(self):
-        q, domains = sp.tavily_translate('"Acme Corp" breach')
+        q, domains = orc.divine_translate('"Acme Corp" breach')
         self.assertEqual(domains, [])
         self.assertIn("Acme Corp", q)     # terms kept
         self.assertNotIn('"', q)          # surrounding quotes dropped
@@ -113,13 +113,13 @@ class TranslateTests(unittest.TestCase):
 
 class RoutingTests(unittest.TestCase):
     def _swap(self, mapping):
-        self._orig = dict(sp._PROVIDERS)
-        sp._PROVIDERS.update(mapping)
+        self._orig = dict(orc._ORACLES)
+        orc._ORACLES.update(mapping)
 
     def tearDown(self):
         if hasattr(self, "_orig"):
-            sp._PROVIDERS.clear()
-            sp._PROVIDERS.update(self._orig)
+            orc._ORACLES.clear()
+            orc._ORACLES.update(self._orig)
 
     def test_fallback_on_error_not_on_empty(self):
         calls = []
@@ -130,7 +130,7 @@ class RoutingTests(unittest.TestCase):
         cfg = _only(serpapi_key="s", tavily_key="t")
         cfg.order = ("serpapi", "tavily")
         metered = []
-        out = sp.search("q", cfg, on_call=lambda name, k: metered.append(name))
+        out = orc.divine("q", cfg, on_call=lambda name, k: metered.append(name))
         self.assertEqual(out, [{"link": "u"}])
         self.assertEqual(calls, ["serpapi", "tavily"])   # errored serpapi -> tavily
         self.assertEqual(metered, ["tavily"])            # only the real call metered
@@ -143,7 +143,7 @@ class RoutingTests(unittest.TestCase):
         })
         cfg = _only(serpapi_key="s", tavily_key="t")
         cfg.order = ("serpapi", "tavily")
-        out = sp.search("q", cfg)
+        out = orc.divine("q", cfg)
         self.assertEqual(out, [])            # serpapi ran fine but empty -> no fallback
         self.assertEqual(calls, ["serpapi"])
 
@@ -151,21 +151,21 @@ class RoutingTests(unittest.TestCase):
         calls = []
         self._swap({"tavily": lambda q, c, n: (calls.append("tavily"), (True, [{"link": "u"}]))[1]})
         cfg = _only(serpapi_key="s", tavily_key="t")
-        out = sp.search("q", cfg, provider="tavily")
+        out = orc.divine("q", cfg, provider="tavily")
         self.assertEqual((out, calls), ([{"link": "u"}], ["tavily"]))
 
 
 class AdapterTests(unittest.TestCase):
     def run_provider(self, provider, key_attr, payload, max_results=20):
         fake = FakeRequests(payload)
-        orig = sp.requests
-        sp.requests = fake
+        orig = orc.requests
+        orc.requests = fake
         try:
             cfg = _only(**{key_attr: "TEST-KEY"})
-            results = sp.search(QUERY, cfg, max_results=max_results,
+            results = orc.divine(QUERY, cfg, max_results=max_results,
                                 provider=provider)
         finally:
-            sp.requests = orig
+            orc.requests = orig
         return results, fake.last
 
     def test_serper(self):
@@ -173,7 +173,7 @@ class AdapterTests(unittest.TestCase):
             {"link": "https://x/a", "title": "A", "snippet": "sa"},
             {"title": "no link dropped"}]}
         res, last = self.run_provider("serper", "serper_key", payload)
-        self.assertEqual(res, [sp._norm("https://x/a", "A", "sa")])
+        self.assertEqual(res, [orc._norm("https://x/a", "A", "sa")])
         self.assertEqual(last["url"], "https://google.serper.dev/search")
         self.assertEqual(last["headers"]["X-API-KEY"], "TEST-KEY")
         self.assertEqual(last["json"]["q"], QUERY)   # site: passed through intact
@@ -183,7 +183,7 @@ class AdapterTests(unittest.TestCase):
             {"url": "https://x/a", "title": "A", "highlights": ["h1", "h2"]},
             {"title": "no url dropped"}]}
         res, last = self.run_provider("exa", "exa_key", payload)
-        self.assertEqual(res, [sp._norm("https://x/a", "A", "h1 h2")])
+        self.assertEqual(res, [orc._norm("https://x/a", "A", "h1 h2")])
         self.assertEqual(last["url"], "https://api.exa.ai/search")
         self.assertEqual(last["headers"]["x-api-key"], "TEST-KEY")
         self.assertEqual(last["json"]["includeDomains"], ["linkedin.com"])
@@ -192,7 +192,7 @@ class AdapterTests(unittest.TestCase):
         payload = {"results": [
             {"url": "https://x/a", "title": "A", "excerpts": ["e1", "e2"]}]}
         res, last = self.run_provider("parallel", "parallel_key", payload)
-        self.assertEqual(res, [sp._norm("https://x/a", "A", "e1 e2")])
+        self.assertEqual(res, [orc._norm("https://x/a", "A", "e1 e2")])
         self.assertEqual(last["url"], "https://api.parallel.ai/v1/search")
         self.assertEqual(last["headers"]["x-api-key"], "TEST-KEY")
         self.assertEqual(last["json"]["search_queries"], ["Acme"])   # quotes stripped
@@ -202,7 +202,7 @@ class AdapterTests(unittest.TestCase):
         payload = {"success": True, "data": {"web": [
             {"url": "https://x/a", "title": "A", "description": "d"}]}}
         res, last = self.run_provider("firecrawl", "firecrawl_key", payload)
-        self.assertEqual(res, [sp._norm("https://x/a", "A", "d")])
+        self.assertEqual(res, [orc._norm("https://x/a", "A", "d")])
         self.assertEqual(last["url"], "https://api.firecrawl.dev/v2/search")
         self.assertEqual(last["headers"]["Authorization"], "Bearer TEST-KEY")
         self.assertEqual(last["json"]["sources"], ["web"])
@@ -212,7 +212,7 @@ class AdapterTests(unittest.TestCase):
             {"url": "https://x/a", "title": "A", "snippet": "s", "site_name": "x"}],
             "total_results": 1}
         res, last = self.run_provider("tinyfish", "tinyfish_key", payload)
-        self.assertEqual(res, [sp._norm("https://x/a", "A", "s")])
+        self.assertEqual(res, [orc._norm("https://x/a", "A", "s")])
         self.assertEqual(last["url"], "https://api.search.tinyfish.ai/")
         self.assertEqual(last["headers"]["X-API-Key"], "TEST-KEY")
         self.assertEqual(last["params"]["include_domains"], "linkedin.com")
@@ -221,12 +221,12 @@ class AdapterTests(unittest.TestCase):
         # No key -> provider returns (False, []); forced single provider yields [].
         fake = FakeRequests({})
         cfg = _only()            # every key forced empty
-        orig = sp.requests
-        sp.requests = fake
+        orig = orc.requests
+        orc.requests = fake
         try:
-            self.assertEqual(sp.search(QUERY, cfg, provider="exa"), [])
+            self.assertEqual(orc.divine(QUERY, cfg, provider="exa"), [])
         finally:
-            sp.requests = orig
+            orc.requests = orig
         self.assertEqual(fake.last, {})   # never called the network
 
     def test_serper_paginates_with_num_le_10(self):
@@ -256,13 +256,13 @@ class AdapterTests(unittest.TestCase):
                 return R()
 
         fake = PagingFake()
-        orig = sp.requests
-        sp.requests = fake
+        orig = orc.requests
+        orc.requests = fake
         try:
             cfg = _only(serper_key="K")
-            res = sp.search("q", cfg, max_results=25, provider="serper")
+            res = orc.divine("q", cfg, max_results=25, provider="serper")
         finally:
-            sp.requests = orig
+            orc.requests = orig
         self.assertTrue(all(num <= 10 for num, _ in fake.calls))   # never num>10
         self.assertEqual([p for _, p in fake.calls], [1, 2, 3])    # 1-based pages
         self.assertEqual(len(res), 20)   # pages 1+2 full, page 3 empty stops it
@@ -294,13 +294,13 @@ class AdapterTests(unittest.TestCase):
                 return R()
 
         fake = PagingFake()
-        orig = sp.requests
-        sp.requests = fake
+        orig = orc.requests
+        orc.requests = fake
         try:
             cfg = _only(tinyfish_key="K")
-            res = sp.search("q", cfg, max_results=25, provider="tinyfish")
+            res = orc.divine("q", cfg, max_results=25, provider="tinyfish")
         finally:
-            sp.requests = orig
+            orc.requests = orig
         self.assertEqual(fake.pages[:3], [0, 1, 2])   # zero-based paging
         self.assertEqual(len(res), 20)   # pages 0+1 full (10 each), page 2 empty stops it
 
@@ -308,7 +308,7 @@ class AdapterTests(unittest.TestCase):
 class BraveIntervalTests(unittest.TestCase):
     def test_interval_in_prime_seeded_range_and_3dp(self):
         for _ in range(200):
-            v = sp._brave_interval()
+            v = orc._brave_interval()
             self.assertGreaterEqual(v, 1.037)
             self.assertLessEqual(v, 1.073)
             self.assertEqual(round(v, 3), v)   # quantized to 3 decimals
