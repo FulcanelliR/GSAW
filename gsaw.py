@@ -591,7 +591,7 @@ def ignite(argv=None) -> int:
     p = argparse.ArgumentParser(
         description="GSAW, document discovery + metadata/content recon (files only; "
                     "authorized use).")
-    p.add_argument("--domain", required=True, help="Target domain, e.g. example.com")
+    p.add_argument("--domain", required=True, help="Target domain, e.g. full-lab.com")
     p.add_argument("--out", default="./gsaw_out", help="Output directory.")
     p.add_argument("--engines", default="",
                    help="Provider preference order, comma list: serpapi,serper,"
