@@ -9,15 +9,10 @@ extracts their metadata, and scans their text for leaked intel (credentials, int
 hosts, UNC paths, API keys, emails). Files only; it is the document counterpart to a
 name/email enumerator.
 
-> **Authorized use only.** GSAW queries public search engines and downloads
-> publicly-reachable documents for a target you are authorized to assess. It does not
-> exploit anything. Review what it pulls before acting on it.
-
 ## Search providers
 
 The same shared provider seam (`oracle.py`) as the rest of the kit. Set any one key and
 that provider is used; set several and they fall back in order. DuckDuckGo needs no key.
-Each key also accepts a `GSAW_<NAME>` alias (e.g. `GSAW_SERPAPI_KEY`).
 
 | Provider | Env var | Type |
 |---|---|---|
