@@ -101,12 +101,14 @@ class TranslateTests(unittest.TestCase):
         self.assertNotIn("site:", q)
         self.assertNotIn("filetype:", q)
         self.assertIn("pdf", q)
-        self.assertIn('"report"', q)
+        self.assertIn("report", q)
+        self.assertNotIn('"', q)          # exact-match quotes stripped for neural providers
 
     def test_no_operators_passthrough(self):
         q, domains = sp.tavily_translate('"Acme Corp" breach')
         self.assertEqual(domains, [])
-        self.assertIn("Acme Corp", q)
+        self.assertIn("Acme Corp", q)     # terms kept
+        self.assertNotIn('"', q)          # surrounding quotes dropped
 
 
 class RoutingTests(unittest.TestCase):
@@ -193,7 +195,7 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(res, [sp._norm("https://x/a", "A", "e1 e2")])
         self.assertEqual(last["url"], "https://api.parallel.ai/v1/search")
         self.assertEqual(last["headers"]["x-api-key"], "TEST-KEY")
-        self.assertEqual(last["json"]["search_queries"], ['"Acme"'])
+        self.assertEqual(last["json"]["search_queries"], ["Acme"])   # quotes stripped
         self.assertEqual(last["json"]["advanced_settings"]["max_results"], 20)
 
     def test_firecrawl_data_web(self):
@@ -264,6 +266,43 @@ class AdapterTests(unittest.TestCase):
         self.assertTrue(all(num <= 10 for num, _ in fake.calls))   # never num>10
         self.assertEqual([p for _, p in fake.calls], [1, 2, 3])    # 1-based pages
         self.assertEqual(len(res), 20)   # pages 1+2 full, page 3 empty stops it
+
+    def test_tinyfish_paginates_zero_based(self):
+        # tinyfish has no count param; its `page` is zero-based (max 10), so the
+        # adapter pages through to max_results and stops on a page adding nothing.
+        class PagingFake:
+            def __init__(self):
+                self.pages = []
+
+            def get(self, url, **kw):
+                page = kw["params"]["page"]
+                self.pages.append(page)
+                results = ([{"url": f"https://x/p{page}n{j}", "title": "t",
+                             "snippet": "s"} for j in range(10)]
+                           if page <= 1 else [])
+                payload = {"results": results, "total_results": 20, "page": page}
+
+                class R:
+                    status_code = 200
+                    headers = {}
+
+                    def raise_for_status(self):
+                        pass
+
+                    def json(self):
+                        return payload
+                return R()
+
+        fake = PagingFake()
+        orig = sp.requests
+        sp.requests = fake
+        try:
+            cfg = _only(tinyfish_key="K")
+            res = sp.search("q", cfg, max_results=25, provider="tinyfish")
+        finally:
+            sp.requests = orig
+        self.assertEqual(fake.pages[:3], [0, 1, 2])   # zero-based paging
+        self.assertEqual(len(res), 20)   # pages 0+1 full (10 each), page 2 empty stops it
 
 
 class BraveIntervalTests(unittest.TestCase):

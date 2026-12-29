@@ -157,13 +157,16 @@ def tavily_translate(query: str) -> tuple[str, list[str]]:
     re-applied by the caller's host/path scope step). filetype:/inurl:/intitle:/ext:
     are reduced to plain terms (Tavily has no operator syntax). Tavily rejects a bare
     operator with a 400, so if stripping leaves an empty query, fall back to the
-    domain's label -- never the literal 'site:' string."""
+    domain's label -- never the literal 'site:' string. Google exact-match quotes
+    are dropped too: the operator-less providers (tavily/exa/tinyfish/parallel)
+    have no quote syntax, and a quoted term like '"Acme"' only narrows a neural
+    engine's recall, so the bare terms are kept."""
     raw = [d.strip('"').rstrip("/") for d in _SITE_RE.findall(query)]
     domains = [d.split("/")[0] for d in raw if d]        # domain only, drop any path
     q = _SITE_RE.sub(" ", query)
     q = re.sub(r"\bfiletype:(\S+)", r"\1", q, flags=re.I)
     q = re.sub(r"\b(?:inurl|intitle|ext):", " ", q, flags=re.I)
-    q = re.sub(r"\s+", " ", q).strip()
+    q = re.sub(r"\s+", " ", q.replace('"', " ")).strip()
     if not q:
         q = _domain_label(domains[0]) if domains else ""
     return q, domains
@@ -436,7 +439,9 @@ def _firecrawl(query, cfg, max_results):
 def _tinyfish(query, cfg, max_results):
     # TinyFish (api.search.tinyfish.ai): GET with an X-API-Key header and query-
     # string params. No operator syntax, so site: maps to include_domains and the
-    # rest is plain terms. No count param, so slice client-side. Items carry
+    # rest is plain terms. There is no count param, but `page` is zero-based with a
+    # max of 10 (per TinyFish's Search API reference), so page through until
+    # max_results, a page that adds nothing new, or the page ceiling. Items carry
     # url/title/snippet.
     if not cfg.tinyfish_key or requests is None:
         return False, []
@@ -444,21 +449,35 @@ def _tinyfish(query, cfg, max_results):
     if not q:
         print("[search] tinyfish: query empty after operator strip; skipping")
         return False, []
-    params = {"query": q}
+    base = {"query": q}
     if domains:
-        params["include_domains"] = ",".join(domains)
-    try:
-        r = requests.get("https://api.search.tinyfish.ai/", params=params,
-                         headers={"X-API-Key": cfg.tinyfish_key},
-                         timeout=30, proxies=_proxies(cfg))
-        r.raise_for_status()
-        data = r.json()
-    except Exception as e:  # noqa: BLE001
-        print(f"[search] tinyfish error: {e}")
+        base["include_domains"] = ",".join(domains)
+    out, seen, ran = [], set(), False
+    for page in range(0, 11):               # zero-based, max page 10
+        try:
+            r = requests.get("https://api.search.tinyfish.ai/",
+                             params=dict(base, page=page),
+                             headers={"X-API-Key": cfg.tinyfish_key},
+                             timeout=30, proxies=_proxies(cfg))
+            r.raise_for_status()
+            data = r.json()
+        except Exception as e:  # noqa: BLE001
+            print(f"[search] tinyfish error: {e}")
+            break
+        ran = True
+        results = data.get("results", []) or []
+        added = 0
+        for i in results:
+            url = i.get("url")
+            if url and url not in seen:
+                seen.add(url)
+                out.append(_norm(url, i.get("title"), i.get("snippet")))
+                added += 1
+        if not results or added == 0 or len(out) >= max_results:
+            break
+    if not ran:                 # first page failed -> unavailable, fall back
         return False, []
-    return True, [_norm(i.get("url"), i.get("title"), i.get("snippet"))
-                  for i in (data.get("results", []) or [])[:max_results]
-                  if i.get("url")]
+    return True, out[:max_results]
 
 
 _PROVIDERS = {"serpapi": _serpapi, "serper": _serper, "tavily": _tavily,
