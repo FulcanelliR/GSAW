@@ -6,17 +6,22 @@ is present, in preference order, with fallback when the preferred one is absent 
 errors. This is the redundancy layer: lose SerpAPI, and Tavily (or Brave/DDG)
 keeps the pipeline running, no code change, just a different key in the env.
 
-Providers: SerpAPI (Google dorks, exact), Tavily (LLM-friendly fallback), Brave,
-DuckDuckGo (keyless), SearXNG (basic hookup). No Google Custom Search (retiring),
-no Bing.
+Providers: SerpAPI and Serper (Google dorks, exact), Tavily (LLM-friendly),
+Brave, Exa (neural), Parallel, Firecrawl, TinyFish, DuckDuckGo (keyless), SearXNG
+(basic hookup). No Google Custom Search (retiring), no Bing.
 
-Operators: SerpAPI and DuckDuckGo honor Google operators (site:, filetype:).
-Tavily has no operators, so site: is mapped to include_domains and the rest is
-kept as plain terms. Results normalize to {link, title, snippet}; callers scope-
-filter by host as they already do, which also cleans Tavily's soft include_domains.
+Operators: SerpAPI, Serper, Firecrawl and DuckDuckGo honor Google operators
+(site:, filetype:). Tavily, Exa and TinyFish have no operator syntax, so site: is
+mapped to each one's include-domains field and the rest is kept as plain terms.
+Parallel has no domain filter, so its query is reduced to plain terms and the
+caller's host scope does the filtering. Results normalize to {link, title,
+snippet}; callers scope-filter by host as they already do, which also cleans the
+soft include-domains providers.
 
 No hardcoded keys. Keys come from the environment:
-  SERPAPI_KEY, TAVILY_API_KEY, BRAVE_API_KEY (or GSAW_BRAVE_KEY), SEARXNG_URL.
+  SERPAPI_KEY, TAVILY_API_KEY, BRAVE_API_KEY (or GSAW_BRAVE_KEY), SEARXNG_URL,
+  SERPER_API_KEY, EXA_API_KEY, PARALLEL_API_KEY, FIRECRAWL_API_KEY,
+  TINYFISH_API_KEY (the five new keys also accept a GSAW_<NAME> alias).
 
 This file is vendored verbatim into each tool so every tool runs standalone.
 
@@ -26,7 +31,9 @@ License: GNU Affero General Public License v3.0 (AGPL-3.0). See LICENSE.
 from __future__ import annotations
 
 import os
+import random
 import re
+import time
 
 try:
     import requests
@@ -37,7 +44,8 @@ try:
 except Exception:
     BeautifulSoup = None
 
-DEFAULT_ORDER = ("serpapi", "tavily", "brave", "duckduckgo", "searxng")
+DEFAULT_ORDER = ("serpapi", "serper", "tavily", "brave", "exa", "parallel",
+                 "firecrawl", "tinyfish", "duckduckgo", "searxng")
 
 
 def _env(*names: str) -> str:
@@ -52,11 +60,18 @@ class ProviderConfig:
     """Which providers are usable and in what order. Keys default from the env."""
 
     def __init__(self, serpapi_key="", tavily_key="", brave_key="", searxng_url="",
-                 proxy="", order=None):
+                 serper_key="", exa_key="", parallel_key="", firecrawl_key="",
+                 tinyfish_key="", proxy="", order=None):
         self.serpapi_key = serpapi_key or _env("SERPAPI_KEY", "GSAW_SERPAPI_KEY")
         self.tavily_key = tavily_key or _env("TAVILY_API_KEY")
         self.brave_key = brave_key or _env("BRAVE_API_KEY", "GSAW_BRAVE_KEY")
         self.searxng_url = searxng_url or _env("SEARXNG_URL", "GSAW_SEARXNG_URL")
+        self.serper_key = serper_key or _env("SERPER_API_KEY", "GSAW_SERPER_KEY")
+        self.exa_key = exa_key or _env("EXA_API_KEY", "GSAW_EXA_KEY")
+        self.parallel_key = parallel_key or _env("PARALLEL_API_KEY", "GSAW_PARALLEL_KEY")
+        self.firecrawl_key = firecrawl_key or _env("FIRECRAWL_API_KEY",
+                                                   "GSAW_FIRECRAWL_KEY")
+        self.tinyfish_key = tinyfish_key or _env("TINYFISH_API_KEY", "GSAW_TINYFISH_KEY")
         self.proxy = proxy
         self.order = tuple(order) if order else DEFAULT_ORDER
 
@@ -69,6 +84,16 @@ class ProviderConfig:
             have.add("tavily")
         if self.brave_key:
             have.add("brave")
+        if self.serper_key:
+            have.add("serper")
+        if self.exa_key:
+            have.add("exa")
+        if self.parallel_key:
+            have.add("parallel")
+        if self.firecrawl_key:
+            have.add("firecrawl")
+        if self.tinyfish_key:
+            have.add("tinyfish")
         have.add("duckduckgo")              # keyless, always a fallback
         if self.searxng_url:
             have.add("searxng")
@@ -79,6 +104,35 @@ def _proxies(cfg):
     return {"http": cfg.proxy, "https": cfg.proxy} if cfg.proxy else None
 
 
+# Brave's free tier is 1 query/second; back-to-back calls silently drop results.
+# Pace every Brave call just over 1s apart (best-effort, process-wide) and retry
+# once on 429. The interval is not a flat constant: each wait is drawn from a
+# narrow range whose bounds are seeded by the alchemical primes 7 and 3 (1.037 to
+# 1.073) and quantized to 3 decimals, so the cadence never reads as a machine
+# heartbeat while staying above the 1 q/s floor.
+_brave_last = 0.0
+
+
+def _brave_interval() -> float:
+    return round(random.uniform(1.037, 1.073), 3)
+
+
+def _brave_pace():
+    global _brave_last
+    wait = _brave_interval() - (time.monotonic() - _brave_last)
+    if wait > 0:
+        time.sleep(wait)
+    _brave_last = time.monotonic()
+
+
+def _retry_after_seconds(resp, default=1.0):
+    ra = (resp.headers.get("Retry-After") or "").strip()
+    try:
+        return max(default, float(ra))
+    except ValueError:
+        return default
+
+
 def _norm(link, title="", snippet="") -> dict:
     return {"link": (link or "").strip(), "title": (title or "").strip(),
             "snippet": (snippet or "").strip()}
@@ -87,16 +141,46 @@ def _norm(link, title="", snippet="") -> dict:
 _SITE_RE = re.compile(r"\bsite:(\S+)", re.I)
 
 
+def _domain_label(domain: str) -> str:
+    """The registrable-ish label of a domain: 'frsecure.com' -> 'frsecure',
+    'linkedin.com' -> 'linkedin'. Used as a plain search term when a query would
+    otherwise be just a site: operator."""
+    parts = [p for p in domain.split(".") if p]
+    if len(parts) >= 2:
+        return parts[-2]
+    return parts[0] if parts else ""
+
+
 def tavily_translate(query: str) -> tuple[str, list[str]]:
     """Map a Google-style query to (tavily_query, include_domains). site: becomes
-    include_domains; filetype:/inurl:/intitle:/ext: operators are reduced to terms
-    since Tavily has no operator syntax."""
-    domains = [d.strip('"').rstrip("/") for d in _SITE_RE.findall(query)]
+    include_domains, reduced to the registrable domain (any '/path' is dropped here and
+    re-applied by the caller's host/path scope step). filetype:/inurl:/intitle:/ext:
+    are reduced to plain terms (Tavily has no operator syntax). Tavily rejects a bare
+    operator with a 400, so if stripping leaves an empty query, fall back to the
+    domain's label -- never the literal 'site:' string."""
+    raw = [d.strip('"').rstrip("/") for d in _SITE_RE.findall(query)]
+    domains = [d.split("/")[0] for d in raw if d]        # domain only, drop any path
     q = _SITE_RE.sub(" ", query)
     q = re.sub(r"\bfiletype:(\S+)", r"\1", q, flags=re.I)
     q = re.sub(r"\b(?:inurl|intitle|ext):", " ", q, flags=re.I)
     q = re.sub(r"\s+", " ", q).strip()
-    return (q or query), domains
+    if not q:
+        q = _domain_label(domains[0]) if domains else ""
+    return q, domains
+
+
+def _ensure_query_terms(query: str) -> str:
+    """For a provider that honors site: only alongside a term, or ignores a lone
+    operator (DuckDuckGo): if the query is nothing but operators, append the domain
+    label as a plain term so it has something to match. Otherwise return unchanged."""
+    stripped = _SITE_RE.sub(" ", query)
+    stripped = re.sub(r"\b(?:filetype|inurl|intitle|ext):\S+", " ", stripped, flags=re.I)
+    stripped = re.sub(r"\s+", " ", stripped).strip().strip('"')
+    if stripped:
+        return query
+    domains = [d.strip('"').rstrip("/").split("/")[0] for d in _SITE_RE.findall(query)]
+    label = _domain_label(domains[0]) if domains else ""
+    return f"{query} {label}".strip() if label else query
 
 
 # --- providers: each returns (ok, results). ok=False means unavailable/errored
@@ -124,6 +208,9 @@ def _tavily(query, cfg, max_results):
     if not cfg.tavily_key or requests is None:
         return False, []
     q, domains = tavily_translate(query)
+    if not q:
+        print("[search] tavily: query empty after operator strip; skipping")
+        return False, []
     body = {"query": q, "search_depth": "basic",
             "max_results": max(5, min(max_results, 20)), "include_answer": False}
     if domains:
@@ -145,26 +232,40 @@ def _tavily(query, cfg, max_results):
 def _brave(query, cfg, max_results):
     if not cfg.brave_key or requests is None:
         return False, []
-    try:
-        r = requests.get("https://api.search.brave.com/res/v1/web/search",
-                         headers={"Accept": "application/json",
-                                  "X-Subscription-Token": cfg.brave_key},
-                         params={"q": query, "count": min(20, max_results)},
-                         timeout=20, proxies=_proxies(cfg))
-        r.raise_for_status()
-        data = r.json()
-    except Exception as e:  # noqa: BLE001
-        print(f"[search] brave error: {e}")
-        return False, []
-    return True, [_norm(i.get("url"), i.get("title"), i.get("description"))
-                  for i in data.get("web", {}).get("results", []) if i.get("url")]
+    url = "https://api.search.brave.com/res/v1/web/search"
+    headers = {"Accept": "application/json", "X-Subscription-Token": cfg.brave_key}
+    params = {"q": query, "count": min(20, max_results)}
+    for attempt in range(2):
+        _brave_pace()
+        try:
+            r = requests.get(url, headers=headers, params=params,
+                             timeout=20, proxies=_proxies(cfg))
+            if r.status_code == 429 and attempt == 0:
+                time.sleep(min(_retry_after_seconds(r), 10.0))
+                continue
+            r.raise_for_status()
+            data = r.json()
+        except Exception as e:  # noqa: BLE001
+            print(f"[search] brave error: {e}")
+            return False, []
+        return True, [_norm(i.get("url"), i.get("title"), i.get("description"))
+                      for i in data.get("web", {}).get("results", []) if i.get("url")]
+    return False, []
+
+
+def _is_ddg_ad(href: str) -> bool:
+    """DuckDuckGo interleaves sponsored links (duckduckgo.com/y.js?ad_domain=...&
+    ad_provider=...). They are ads, not targets, so drop them before returning."""
+    h = (href or "").lower()
+    return "duckduckgo.com/y.js" in h or "ad_domain=" in h or "ad_provider=" in h
 
 
 def _duckduckgo(query, cfg, max_results):
     if requests is None or BeautifulSoup is None:
         return False, []
     try:
-        r = requests.post("https://html.duckduckgo.com/html/", data={"q": query},
+        r = requests.post("https://html.duckduckgo.com/html/",
+                          data={"q": _ensure_query_terms(query)},
                           headers={"User-Agent": "Mozilla/5.0"}, timeout=15,
                           proxies=_proxies(cfg))
         r.raise_for_status()
@@ -173,10 +274,12 @@ def _duckduckgo(query, cfg, max_results):
         print(f"[search] duckduckgo error: {e}")
         return False, []
     out = []
-    for div in soup.find_all("div", class_="result__body")[:max_results]:
+    for div in soup.find_all("div", class_="result__body"):
         a = div.find("a", class_="result__a")
-        if a and a.get("href"):
+        if a and a.get("href") and not _is_ddg_ad(a.get("href")):
             out.append(_norm(a.get("href"), a.get_text(strip=True), ""))
+        if len(out) >= max_results:
+            break
     return True, out
 
 
@@ -197,7 +300,153 @@ def _searxng(query, cfg, max_results):
                   for i in (data.get("results", []) or [])[:max_results] if i.get("url")]
 
 
-_PROVIDERS = {"serpapi": _serpapi, "tavily": _tavily, "brave": _brave,
+def _serper(query, cfg, max_results):
+    # Serper (google.serper.dev): Google SERP as JSON. POST {q[, num]} with an
+    # X-API-KEY header. Honors site:/filetype: natively (Google-backed). The 'q'
+    # field and the organic[].{link,title,snippet} shape are confirmed from
+    # Serper's own dashboard sample; 'num' is community-documented (not in that
+    # sample), so it is best-effort only.
+    if not cfg.serper_key or requests is None:
+        return False, []
+    try:
+        r = requests.post("https://google.serper.dev/search",
+                          json={"q": query, "num": min(100, max_results)},
+                          headers={"X-API-KEY": cfg.serper_key,
+                                   "Content-Type": "application/json"},
+                          timeout=30, proxies=_proxies(cfg))
+        r.raise_for_status()
+        data = r.json()
+    except Exception as e:  # noqa: BLE001
+        print(f"[search] serper error: {e}")
+        return False, []
+    return True, [_norm(i.get("link"), i.get("title"), i.get("snippet"))
+                  for i in data.get("organic", []) if i.get("link")]
+
+
+def _exa(query, cfg, max_results):
+    # Exa (api.exa.ai/search): neural search. POST {query, numResults,
+    # includeDomains, contents} with an x-api-key header. No operator syntax, so
+    # site: maps to includeDomains and the rest is plain terms. A plain search
+    # returns no snippet, so request contents.highlights (free) and join them.
+    if not cfg.exa_key or requests is None:
+        return False, []
+    q, domains = tavily_translate(query)
+    if not q:
+        print("[search] exa: query empty after operator strip; skipping")
+        return False, []
+    body = {"query": q, "numResults": min(100, max_results),
+            "contents": {"highlights": True}}
+    if domains:
+        body["includeDomains"] = domains[:1000]
+    try:
+        r = requests.post("https://api.exa.ai/search", json=body,
+                          headers={"Content-Type": "application/json",
+                                   "x-api-key": cfg.exa_key},
+                          timeout=30, proxies=_proxies(cfg))
+        r.raise_for_status()
+        data = r.json()
+    except Exception as e:  # noqa: BLE001
+        print(f"[search] exa error: {e}")
+        return False, []
+    out = []
+    for i in data.get("results", []):
+        url = i.get("url")
+        if not url:
+            continue
+        hl = i.get("highlights")
+        snippet = " ".join(hl) if isinstance(hl, list) else (i.get("text") or "")
+        out.append(_norm(url, i.get("title"), snippet))
+    return True, out
+
+
+def _parallel(query, cfg, max_results):
+    # Parallel (api.parallel.ai/v1/search): POST {search_queries, advanced_settings}
+    # with an x-api-key header. No domain filter and no operator syntax, so the
+    # query is reduced to plain terms and the caller's host scope filters. Each
+    # result's snippet is its excerpts[] (markdown), joined.
+    if not cfg.parallel_key or requests is None:
+        return False, []
+    q, _ = tavily_translate(query)
+    if not q:
+        print("[search] parallel: query empty after operator strip; skipping")
+        return False, []
+    body = {"search_queries": [q],
+            "advanced_settings": {"max_results": max(5, min(max_results, 40))}}
+    try:
+        r = requests.post("https://api.parallel.ai/v1/search", json=body,
+                          headers={"Content-Type": "application/json",
+                                   "x-api-key": cfg.parallel_key},
+                          timeout=30, proxies=_proxies(cfg))
+        r.raise_for_status()
+        data = r.json()
+    except Exception as e:  # noqa: BLE001
+        print(f"[search] parallel error: {e}")
+        return False, []
+    out = []
+    for i in data.get("results", []):
+        url = i.get("url")
+        if not url:
+            continue
+        exc = i.get("excerpts")
+        snippet = " ".join(exc) if isinstance(exc, list) else (exc or "")
+        out.append(_norm(url, i.get("title"), snippet))
+    return True, out
+
+
+def _firecrawl(query, cfg, max_results):
+    # Firecrawl (api.firecrawl.dev/v2/search): POST {query, limit, sources} with a
+    # Bearer token. scrapeOptions omitted on purpose -> search only, each web item
+    # carries url/title/description. Web results live under data.web.
+    if not cfg.firecrawl_key or requests is None:
+        return False, []
+    body = {"query": query[:500], "limit": min(100, max_results),
+            "sources": ["web"]}
+    try:
+        r = requests.post("https://api.firecrawl.dev/v2/search", json=body,
+                          headers={"Content-Type": "application/json",
+                                   "Authorization": f"Bearer {cfg.firecrawl_key}"},
+                          timeout=30, proxies=_proxies(cfg))
+        r.raise_for_status()
+        data = r.json()
+    except Exception as e:  # noqa: BLE001
+        print(f"[search] firecrawl error: {e}")
+        return False, []
+    web = (data.get("data") or {}).get("web") or []
+    return True, [_norm(i.get("url"), i.get("title"), i.get("description"))
+                  for i in web if i.get("url")]
+
+
+def _tinyfish(query, cfg, max_results):
+    # TinyFish (api.search.tinyfish.ai): GET with an X-API-Key header and query-
+    # string params. No operator syntax, so site: maps to include_domains and the
+    # rest is plain terms. No count param, so slice client-side. Items carry
+    # url/title/snippet.
+    if not cfg.tinyfish_key or requests is None:
+        return False, []
+    q, domains = tavily_translate(query)
+    if not q:
+        print("[search] tinyfish: query empty after operator strip; skipping")
+        return False, []
+    params = {"query": q}
+    if domains:
+        params["include_domains"] = ",".join(domains)
+    try:
+        r = requests.get("https://api.search.tinyfish.ai/", params=params,
+                         headers={"X-API-Key": cfg.tinyfish_key},
+                         timeout=30, proxies=_proxies(cfg))
+        r.raise_for_status()
+        data = r.json()
+    except Exception as e:  # noqa: BLE001
+        print(f"[search] tinyfish error: {e}")
+        return False, []
+    return True, [_norm(i.get("url"), i.get("title"), i.get("snippet"))
+                  for i in (data.get("results", []) or [])[:max_results]
+                  if i.get("url")]
+
+
+_PROVIDERS = {"serpapi": _serpapi, "serper": _serper, "tavily": _tavily,
+              "brave": _brave, "exa": _exa, "parallel": _parallel,
+              "firecrawl": _firecrawl, "tinyfish": _tinyfish,
               "duckduckgo": _duckduckgo, "searxng": _searxng}
 
 

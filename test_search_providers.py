@@ -1,30 +1,97 @@
-"""Offline tests for the shared provider seam. No network, no SearXNG instance,
-no live keys. python -m unittest"""
+"""Offline tests for the shared search-provider seam. No network, no SearXNG
+instance, no live keys.
+
+Covers config/order resolution, the Google-operator translation, provider
+routing/fallback, each provider adapter's request contract + response mapping
+(through a fake `requests`), and the prime-seeded Brave pacing interval.
+
+This file is vendored verbatim into each tool. Run: python -m unittest
+"""
 import unittest
 
 import search_providers as sp
 
 
+QUERY = 'site:linkedin.com/in "Acme"'
+
+_ALL_KEYS = ("serpapi_key", "tavily_key", "brave_key", "searxng_url",
+             "serper_key", "exa_key", "parallel_key", "firecrawl_key",
+             "tinyfish_key")
+
+
+def _only(**keys):
+    """A ProviderConfig with ONLY the named keys set, so available() is
+    deterministic no matter which keys live in the test host's environment."""
+    cfg = sp.ProviderConfig(**keys)
+    for attr in _ALL_KEYS:
+        if attr not in keys:
+            setattr(cfg, attr, "")
+    return cfg
+
+
+class FakeResp:
+    def __init__(self, payload, status=200, headers=None):
+        self._payload = payload
+        self.status_code = status
+        self.headers = headers or {}
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(f"HTTP {self.status_code}")
+
+    def json(self):
+        return self._payload
+
+
+class FakeRequests:
+    """Stands in for the `requests` module. Records the last call and returns one
+    canned payload. GET and POST share a single handler."""
+
+    def __init__(self, payload):
+        self.payload = payload
+        self.last = {}
+
+    def _record(self, method, url, **kw):
+        self.last = {"method": method, "url": url, **kw}
+        return FakeResp(self.payload)
+
+    def get(self, url, **kw):
+        return self._record("GET", url, **kw)
+
+    def post(self, url, **kw):
+        return self._record("POST", url, **kw)
+
+
 class ConfigTests(unittest.TestCase):
     def test_available_reflects_keys_and_order(self):
-        cfg = sp.ProviderConfig(serpapi_key="s", tavily_key="t")
+        cfg = _only(serpapi_key="s", tavily_key="t")
         # duckduckgo is keyless so always present; brave/searxng absent
         self.assertEqual(cfg.available(), ["serpapi", "tavily", "duckduckgo"])
         self.assertEqual(sp.active_provider(cfg), "serpapi")
 
     def test_no_serpapi_promotes_tavily(self):
-        cfg = sp.ProviderConfig(tavily_key="t", brave_key="b")
-        self.assertEqual(cfg.active_provider() if hasattr(cfg, "active_provider")
-                         else sp.active_provider(cfg), "tavily")
+        cfg = _only(tavily_key="t", brave_key="b")
+        self.assertEqual(sp.active_provider(cfg), "tavily")
 
     def test_custom_order(self):
-        cfg = sp.ProviderConfig(serpapi_key="s", tavily_key="t",
-                                order=("tavily", "serpapi"))
+        cfg = _only(serpapi_key="s", tavily_key="t")
+        cfg.order = ("tavily", "serpapi")
         self.assertEqual(sp.active_provider(cfg), "tavily")
 
     def test_keyless_only_is_duckduckgo(self):
-        cfg = sp.ProviderConfig()
-        self.assertEqual(cfg.available(), ["duckduckgo"])
+        self.assertEqual(_only().available(), ["duckduckgo"])
+
+    def test_new_providers_available_when_keyed(self):
+        cfg = _only(serper_key="k", exa_key="k", parallel_key="k",
+                    firecrawl_key="k", tinyfish_key="k")
+        for p in ("serper", "exa", "parallel", "firecrawl", "tinyfish"):
+            self.assertIn(p, cfg.available())
+
+    def test_default_order_and_registry_agree(self):
+        for p in ("serpapi", "serper", "tavily", "brave", "exa", "parallel",
+                  "firecrawl", "tinyfish", "duckduckgo", "searxng"):
+            self.assertIn(p, sp.DEFAULT_ORDER)
+            self.assertIn(p, sp._PROVIDERS)
 
 
 class TranslateTests(unittest.TestCase):
@@ -58,8 +125,8 @@ class RoutingTests(unittest.TestCase):
             "serpapi": lambda q, c, n: (calls.append("serpapi"), (False, []))[1],
             "tavily": lambda q, c, n: (calls.append("tavily"), (True, [{"link": "u"}]))[1],
         })
-        cfg = sp.ProviderConfig(serpapi_key="s", tavily_key="t",
-                                order=("serpapi", "tavily"))
+        cfg = _only(serpapi_key="s", tavily_key="t")
+        cfg.order = ("serpapi", "tavily")
         metered = []
         out = sp.search("q", cfg, on_call=lambda name, k: metered.append(name))
         self.assertEqual(out, [{"link": "u"}])
@@ -72,8 +139,8 @@ class RoutingTests(unittest.TestCase):
             "serpapi": lambda q, c, n: (calls.append("serpapi"), (True, []))[1],
             "tavily": lambda q, c, n: (calls.append("tavily"), (True, [{"link": "u"}]))[1],
         })
-        cfg = sp.ProviderConfig(serpapi_key="s", tavily_key="t",
-                                order=("serpapi", "tavily"))
+        cfg = _only(serpapi_key="s", tavily_key="t")
+        cfg.order = ("serpapi", "tavily")
         out = sp.search("q", cfg)
         self.assertEqual(out, [])            # serpapi ran fine but empty -> no fallback
         self.assertEqual(calls, ["serpapi"])
@@ -81,9 +148,93 @@ class RoutingTests(unittest.TestCase):
     def test_forced_provider(self):
         calls = []
         self._swap({"tavily": lambda q, c, n: (calls.append("tavily"), (True, [{"link": "u"}]))[1]})
-        cfg = sp.ProviderConfig(serpapi_key="s", tavily_key="t")
+        cfg = _only(serpapi_key="s", tavily_key="t")
         out = sp.search("q", cfg, provider="tavily")
         self.assertEqual((out, calls), ([{"link": "u"}], ["tavily"]))
+
+
+class AdapterTests(unittest.TestCase):
+    def run_provider(self, provider, key_attr, payload, max_results=20):
+        fake = FakeRequests(payload)
+        orig = sp.requests
+        sp.requests = fake
+        try:
+            cfg = _only(**{key_attr: "TEST-KEY"})
+            results = sp.search(QUERY, cfg, max_results=max_results,
+                                provider=provider)
+        finally:
+            sp.requests = orig
+        return results, fake.last
+
+    def test_serper(self):
+        payload = {"organic": [
+            {"link": "https://x/a", "title": "A", "snippet": "sa"},
+            {"title": "no link dropped"}]}
+        res, last = self.run_provider("serper", "serper_key", payload)
+        self.assertEqual(res, [sp._norm("https://x/a", "A", "sa")])
+        self.assertEqual(last["url"], "https://google.serper.dev/search")
+        self.assertEqual(last["headers"]["X-API-KEY"], "TEST-KEY")
+        self.assertEqual(last["json"]["q"], QUERY)   # site: passed through intact
+
+    def test_exa_highlights_join(self):
+        payload = {"results": [
+            {"url": "https://x/a", "title": "A", "highlights": ["h1", "h2"]},
+            {"title": "no url dropped"}]}
+        res, last = self.run_provider("exa", "exa_key", payload)
+        self.assertEqual(res, [sp._norm("https://x/a", "A", "h1 h2")])
+        self.assertEqual(last["url"], "https://api.exa.ai/search")
+        self.assertEqual(last["headers"]["x-api-key"], "TEST-KEY")
+        self.assertEqual(last["json"]["includeDomains"], ["linkedin.com"])
+
+    def test_parallel_excerpts_join(self):
+        payload = {"results": [
+            {"url": "https://x/a", "title": "A", "excerpts": ["e1", "e2"]}]}
+        res, last = self.run_provider("parallel", "parallel_key", payload)
+        self.assertEqual(res, [sp._norm("https://x/a", "A", "e1 e2")])
+        self.assertEqual(last["url"], "https://api.parallel.ai/v1/search")
+        self.assertEqual(last["headers"]["x-api-key"], "TEST-KEY")
+        self.assertEqual(last["json"]["search_queries"], ['"Acme"'])
+        self.assertEqual(last["json"]["advanced_settings"]["max_results"], 20)
+
+    def test_firecrawl_data_web(self):
+        payload = {"success": True, "data": {"web": [
+            {"url": "https://x/a", "title": "A", "description": "d"}]}}
+        res, last = self.run_provider("firecrawl", "firecrawl_key", payload)
+        self.assertEqual(res, [sp._norm("https://x/a", "A", "d")])
+        self.assertEqual(last["url"], "https://api.firecrawl.dev/v2/search")
+        self.assertEqual(last["headers"]["Authorization"], "Bearer TEST-KEY")
+        self.assertEqual(last["json"]["sources"], ["web"])
+
+    def test_tinyfish(self):
+        payload = {"results": [
+            {"url": "https://x/a", "title": "A", "snippet": "s", "site_name": "x"}],
+            "total_results": 1}
+        res, last = self.run_provider("tinyfish", "tinyfish_key", payload)
+        self.assertEqual(res, [sp._norm("https://x/a", "A", "s")])
+        self.assertEqual(last["url"], "https://api.search.tinyfish.ai/")
+        self.assertEqual(last["headers"]["X-API-Key"], "TEST-KEY")
+        self.assertEqual(last["params"]["include_domains"], "linkedin.com")
+
+    def test_missing_key_is_unavailable_not_crash(self):
+        # No key -> provider returns (False, []); forced single provider yields [].
+        fake = FakeRequests({})
+        cfg = _only()            # every key forced empty
+        orig = sp.requests
+        sp.requests = fake
+        try:
+            self.assertEqual(sp.search(QUERY, cfg, provider="exa"), [])
+        finally:
+            sp.requests = orig
+        self.assertEqual(fake.last, {})   # never called the network
+
+
+class BraveIntervalTests(unittest.TestCase):
+    def test_interval_in_prime_seeded_range_and_3dp(self):
+        for _ in range(200):
+            v = sp._brave_interval()
+            self.assertGreaterEqual(v, 1.037)
+            self.assertLessEqual(v, 1.073)
+            self.assertEqual(round(v, 3), v)   # quantized to 3 decimals
 
 
 if __name__ == "__main__":

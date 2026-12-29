@@ -291,11 +291,12 @@ def host_of(url: str) -> str:
 
 
 def derive_allowlist(urls, apex_domains) -> set[str]:
-    """Evidence-based scope: the apex domain(s) plus every host the search engines
-    already associate with site:<domain>. Factual, not a guess."""
-    allow = {d.lower() for d in apex_domains}
-    allow.update(host_of(u) for u in urls)
-    return allow
+    """In-scope hosts = the target apex domain(s) only. host_in_allowlist also
+    admits their subdomains. A host that merely appears in search results is NOT
+    added to scope, so files are fetched only from the target domain and a stray
+    hit on an unrelated site stays out of scope. urls is kept for call-site
+    compatibility and does not widen scope."""
+    return {d.lower() for d in apex_domains}
 
 
 def host_in_allowlist(url: str, allowlist: set[str]) -> bool:
@@ -309,8 +310,9 @@ def sha256_bytes(b: bytes) -> str:
 
 def download(url: str, cfg: SearchConfig, timeout: int = 60,
              max_bytes: int = 20_000_000, retries: int = 2) -> tuple[bytes, str]:
-    """Fetch a URL. Returns (content, content_type). Retries once or twice on
-    transient network errors; enforces a size cap by Content-Length and streaming."""
+    """Fetch a URL. Returns (content, content_type, final_url) after following any
+    redirects. Retries once or twice on transient network errors; enforces a size
+    cap by Content-Length and streaming. The proxy (cfg.proxy) applies to every hop."""
     if requests is None:
         raise RuntimeError("requests not installed")
     headers = {"User-Agent": "Mozilla/5.0 (compatible; GSAW/1.0)"}
@@ -332,7 +334,7 @@ def download(url: str, cfg: SearchConfig, timeout: int = 60,
                     if total > max_bytes:
                         raise ValueError(f"exceeded max_bytes {max_bytes}")
                     buf.write(chunk)
-                return buf.getvalue(), ct
+                return buf.getvalue(), ct, r.url
         except Exception as e:  # noqa: BLE001 - retry transient, re-raise the rest
             last = e
             msg = str(e).lower()
@@ -483,6 +485,8 @@ def run(domain: str, cfg, outdir, apex_domains=None,
             "\n".join(out_of_scope) + "\n", encoding="utf-8")
 
     rows: list[DocRow] = []
+    review_dir = outdir / f"gsaw_{safe}_review"
+    redirect_review: list[tuple[str, str, str, str]] = []  # source, final, host, path
     for i, url in enumerate(in_scope, 1):
         print(f"[gsaw] ({i}/{len(in_scope)}) {url}")
         ext = guess_ext(url) or "unknown"
@@ -490,21 +494,31 @@ def run(domain: str, cfg, outdir, apex_domains=None,
         if url in sensitive_map:
             row.Sensitive = f"dork:{sensitive_map[url][:40]}"
         try:
-            content, ct = download(url, cfg)
+            content, ct, final_url = download(url, cfg)
+            # An in-scope link that redirects off-domain: the content now lives on
+            # another host. Download it, but quarantine it in the review folder and
+            # log provenance; do NOT add that host to scope or scan it.
+            redirected = not host_in_allowlist(final_url, allowlist)
             if ext not in METADATA_EXTRACTORS and ct in CONTENT_TYPE_MAP:
                 ext = CONTENT_TYPE_MAP[ct]
                 row.FileType = ext
             row.SHA256 = sha256_bytes(content)
             if save_files:
-                dest_dir = files_dir / "sensitive" if row.Sensitive else files_dir
+                if redirected:
+                    dest_dir = review_dir
+                else:
+                    dest_dir = files_dir / "sensitive" if row.Sensitive else files_dir
                 dest_dir.mkdir(parents=True, exist_ok=True)
-                dest = dest_dir / _safe_name(url)
+                dest = dest_dir / _safe_name(final_url if redirected else url)
                 n = 1
                 while dest.exists():
                     dest = dest_dir / f"{dest.stem}_{n}{dest.suffix}"
                     n += 1
                 dest.write_bytes(content)
                 row.LocalPath = str(dest)
+            if redirected:
+                redirect_review.append(
+                    (url, final_url, host_of(final_url), row.LocalPath))
             if ext in METADATA_EXTRACTORS:
                 for k, v in METADATA_EXTRACTORS[ext](content).items():
                     if v and hasattr(row, k):
@@ -518,6 +532,14 @@ def run(domain: str, cfg, outdir, apex_domains=None,
 
     if save_files:
         _run_exiftool_batch(files_dir, rows)
+
+    if redirect_review:
+        _rv = ["# source_url\tfinal_url\tfinal_host\tlocal_path"]
+        _rv += ["\t".join(x) for x in redirect_review]
+        (outdir / f"gsaw_{safe}_redirect-review.txt").write_text(
+            "\n".join(_rv) + "\n", encoding="utf-8")
+        print(f"[gsaw] {len(redirect_review)} file(s) redirected off-domain -> "
+              f"saved to {review_dir.name}/ and logged for ownership review")
 
     csv_path = outdir / f"gsaw_{safe}.csv"
     write_csv(rows, csv_path)
@@ -535,12 +557,18 @@ def main(argv=None) -> int:
     p.add_argument("--domain", required=True, help="Target domain, e.g. example.com")
     p.add_argument("--out", default="./gsaw_out", help="Output directory.")
     p.add_argument("--engines", default="",
-                   help="Provider preference order, comma list: "
-                        "serpapi,tavily,brave,duckduckgo,searxng (default: built-in order).")
+                   help="Provider preference order, comma list: serpapi,serper,"
+                        "tavily,brave,exa,parallel,firecrawl,tinyfish,duckduckgo,"
+                        "searxng (default: built-in order).")
     p.add_argument("--serpapi-key", default="", help="Else SERPAPI_KEY env.")
     p.add_argument("--tavily-key", default="", help="Else TAVILY_API_KEY env.")
     p.add_argument("--brave-key", default="", help="Else BRAVE_API_KEY env.")
     p.add_argument("--searxng-url", default="", help="Else SEARXNG_URL env (basic).")
+    p.add_argument("--serper-key", default="", help="Else SERPER_API_KEY env.")
+    p.add_argument("--exa-key", default="", help="Else EXA_API_KEY env.")
+    p.add_argument("--parallel-key", default="", help="Else PARALLEL_API_KEY env.")
+    p.add_argument("--firecrawl-key", default="", help="Else FIRECRAWL_API_KEY env.")
+    p.add_argument("--tinyfish-key", default="", help="Else TINYFISH_API_KEY env.")
     p.add_argument("--proxy", default="", help="Proxy URL for all requests.")
     p.add_argument("--no-sensitive", action="store_true", help="Skip the dork pass.")
     p.add_argument("--no-save-files", action="store_true",
@@ -550,6 +578,10 @@ def main(argv=None) -> int:
     order = tuple(e.strip() for e in args.engines.split(",") if e.strip()) or None
     cfg = sp.ProviderConfig(serpapi_key=args.serpapi_key, tavily_key=args.tavily_key,
                             brave_key=args.brave_key, searxng_url=args.searxng_url,
+                            serper_key=args.serper_key, exa_key=args.exa_key,
+                            parallel_key=args.parallel_key,
+                            firecrawl_key=args.firecrawl_key,
+                            tinyfish_key=args.tinyfish_key,
                             proxy=args.proxy, order=order)
     active = sp.active_provider(cfg)
     print(f"[gsaw] search provider: {active or 'NONE (no key set; DuckDuckGo needs none)'}")

@@ -61,8 +61,15 @@ class CoreTests(unittest.TestCase):
     def test_scope_allowlist(self):
         urls = ["https://docs.example.com/a.pdf", "https://evil.test/b.pdf"]
         allow = gsaw.derive_allowlist(urls, ["example.com"])
+        # scope is the target apex only; a result host never widens it
+        self.assertEqual(allow, {"example.com"})
+        # target domain and its subdomains are in scope
         self.assertTrue(gsaw.host_in_allowlist("https://docs.example.com/a.pdf", allow))
         self.assertTrue(gsaw.host_in_allowlist("https://example.com/c.pdf", allow))
+        # an off-domain result host is rejected (the bug this guards against)
+        self.assertFalse(gsaw.host_in_allowlist("https://evil.test/b.pdf", allow))
+        # a look-alike suffix must not pass (notexample.com != example.com)
+        self.assertFalse(gsaw.host_in_allowlist("https://notexample.com/d.pdf", allow))
 
     def test_search_seam_no_keys_is_offline_empty(self):
         # order limited to a provider with no key -> nothing available, offline []
@@ -86,6 +93,46 @@ class SearchAllTests(unittest.TestCase):
         finally:
             sp.search = orig
         self.assertEqual(out, ["https://x/a", "https://x/b"])
+
+
+class RedirectTests(unittest.TestCase):
+    def test_offdomain_redirect_is_quarantined(self):
+        import tempfile
+        from pathlib import Path
+        orig_search = gsaw.search_all
+        orig_dl = gsaw.download
+        try:
+            gsaw.search_all = (
+                lambda q, cfg:
+                ["https://example.com/stay.pdf", "https://example.com/go.pdf"]
+                if "filetype:pdf" in q else [])
+
+            def fake_dl(url, cfg, **kw):
+                if url.endswith("go.pdf"):
+                    return (b"%PDF go", "application/pdf",
+                            "https://offsite.net/go.pdf")   # redirected off-domain
+                return (b"%PDF stay", "application/pdf", url)  # stays in scope
+            gsaw.download = fake_dl
+            with tempfile.TemporaryDirectory() as d:
+                gsaw.run("example.com", None, d, apex_domains=["example.com"],
+                         sensitive=False, save_files=True)
+                review = Path(d) / "gsaw_example.com_review"
+                files = Path(d) / "gsaw_example.com_files"
+                rv = Path(d) / "gsaw_example.com_redirect-review.txt"
+                review_files = [p for p in review.rglob("*") if p.is_file()] \
+                    if review.is_dir() else []
+                files_files = [p for p in files.rglob("*") if p.is_file()] \
+                    if files.is_dir() else []
+                # one file quarantined for review, one kept in scope
+                self.assertEqual(len(review_files), 1)
+                self.assertEqual(len(files_files), 1)
+                self.assertTrue(rv.is_file())
+                txt = rv.read_text()
+                self.assertIn("offsite.net", txt)
+                self.assertIn("https://example.com/go.pdf", txt)
+        finally:
+            gsaw.search_all = orig_search
+            gsaw.download = orig_dl
 
 
 if __name__ == "__main__":
