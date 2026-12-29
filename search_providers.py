@@ -142,7 +142,7 @@ _SITE_RE = re.compile(r"\bsite:(\S+)", re.I)
 
 
 def _domain_label(domain: str) -> str:
-    """The registrable-ish label of a domain: 'frsecure.com' -> 'frsecure',
+    """The registrable-ish label of a domain: 'example.com' -> 'example',
     'linkedin.com' -> 'linkedin'. Used as a plain search term when a query would
     otherwise be just a site: operator."""
     parts = [p for p in domain.split(".") if p]
