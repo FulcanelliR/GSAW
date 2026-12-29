@@ -104,20 +104,20 @@ _HERE = Path(__file__).resolve().parent
 
 # --- Catalogs (data-driven) ---------------------------------------------------
 
-def load_platforms(path: str | Path = "") -> dict:
+def imbibe_platforms(path: str | Path = "") -> dict:
     """Load the platform/CDN classifier catalog (platforms.json)."""
     p = Path(path) if path else _HERE / "platforms.json"
     data = json.loads(p.read_text(encoding="utf-8"))
     return data.get("providers", data)
 
 
-def load_secret_catalog(path: str | Path = "") -> dict:
+def imbibe_catalog(path: str | Path = "") -> dict:
     """Load the content-scan catalog (secret_patterns.json)."""
     p = Path(path) if path else _HERE / "secret_patterns.json"
     return json.loads(p.read_text(encoding="utf-8"))
 
 
-def detect_platform(url: str, providers: dict) -> str:
+def augur_platform(url: str, providers: dict) -> str:
     """Label the hosting platform for a URL from the data-driven catalog, or ''."""
     u = (url or "").lower()
     for name, patterns in providers.items():
@@ -129,7 +129,7 @@ def detect_platform(url: str, providers: dict) -> str:
 
 # --- Content scan (catalog-driven, counts correctly) --------------------------
 
-def summarize(items, max_samples: int = 5) -> tuple[int, list[str]]:
+def reduce(items, max_samples: int = 5) -> tuple[int, list[str]]:
     """De-duplicate ALL items first, then return (unique_count, first_samples).
 
     The lineage bug counted only up to max_samples; this dedupes the whole list
@@ -139,7 +139,7 @@ def summarize(items, max_samples: int = 5) -> tuple[int, list[str]]:
     return len(unique), unique[:max_samples]
 
 
-def mask(value: str) -> str:
+def veil(value: str) -> str:
     """Mask a sensitive value: keep a short head, hide the rest. Detect-only."""
     v = value or ""
     if len(v) <= 8:
@@ -156,7 +156,7 @@ def _decode(sample: bytes) -> str:
     return sample.decode("latin-1", errors="replace")
 
 
-def scan_text(text: str, catalog: dict, max_samples: int = 5) -> dict:
+def sift_text(text: str, catalog: dict, max_samples: int = 5) -> dict:
     """Scan extracted document text against the catalog. Returns a structured dict
     plus a compact 'summary' string. osint-kind matches are shown as samples;
     secret-kind matches are masked. Detect-only: nothing is validated."""
@@ -167,11 +167,11 @@ def scan_text(text: str, catalog: dict, max_samples: int = 5) -> dict:
         hits = rx.findall(text)
         # findall may return tuples when the regex has groups; flatten to strings.
         flat = ["".join(h) if isinstance(h, tuple) else h for h in hits]
-        count, samples = summarize(flat, max_samples)
+        count, samples = reduce(flat, max_samples)
         if not count:
             continue
         if cat.get("mask"):
-            samples = [mask(s) for s in samples]
+            samples = [veil(s) for s in samples]
         out[cat["name"]] = {"count": count, "samples": samples, "kind": cat.get("kind", "osint")}
         parts.append(f"{cat['name']}={count}")
     lower = text.lower()
@@ -194,7 +194,7 @@ def _dt(v) -> str:
         return str(v)
 
 
-def extract_pdf(content: bytes) -> dict:
+def distill_pdf(content: bytes) -> dict:
     if PdfReader is None:
         raise RuntimeError("pypdf not installed")
     meta = PdfReader(BytesIO(content)).metadata or {}
@@ -204,7 +204,7 @@ def extract_pdf(content: bytes) -> dict:
             "Modified": md.get("/ModDate", "")}
 
 
-def extract_docx(content: bytes) -> dict:
+def distill_docx(content: bytes) -> dict:
     if Document is None:
         raise RuntimeError("python-docx not installed")
     cp = Document(BytesIO(content)).core_properties
@@ -212,7 +212,7 @@ def extract_docx(content: bytes) -> dict:
             "Created": _dt(cp.created), "Modified": _dt(cp.modified)}
 
 
-def extract_xlsx(content: bytes) -> dict:
+def distill_xlsx(content: bytes) -> dict:
     if openpyxl is None:
         raise RuntimeError("openpyxl not installed")
     p = openpyxl.load_workbook(BytesIO(content), read_only=True, data_only=True).properties
@@ -220,7 +220,7 @@ def extract_xlsx(content: bytes) -> dict:
             "Created": _dt(p.created), "Modified": _dt(p.modified)}
 
 
-def extract_pptx(content: bytes) -> dict:
+def distill_pptx(content: bytes) -> dict:
     if Presentation is None:
         raise RuntimeError("python-pptx not installed")
     cp = Presentation(BytesIO(content)).core_properties
@@ -228,7 +228,7 @@ def extract_pptx(content: bytes) -> dict:
             "Created": _dt(cp.created), "Modified": _dt(cp.modified)}
 
 
-def extract_ole(content: bytes) -> dict:
+def distill_ole(content: bytes) -> dict:
     if olefile is None:
         raise RuntimeError("olefile not installed")
     ole = olefile.OleFileIO(BytesIO(content))
@@ -242,8 +242,8 @@ def extract_ole(content: bytes) -> dict:
 
 
 METADATA_EXTRACTORS = {
-    "pdf": extract_pdf, "docx": extract_docx, "xlsx": extract_xlsx,
-    "pptx": extract_pptx, "doc": extract_ole, "xls": extract_ole, "ppt": extract_ole,
+    "pdf": distill_pdf, "docx": distill_docx, "xlsx": distill_xlsx,
+    "pptx": distill_pptx, "doc": distill_ole, "xls": distill_ole, "ppt": distill_ole,
 }
 
 CONTENT_TYPE_MAP = {
@@ -256,7 +256,7 @@ CONTENT_TYPE_MAP = {
 }
 
 
-def extract_text(content: bytes, ext: str) -> str:
+def distill_text(content: bytes, ext: str) -> str:
     """Pull plain text from a document for the content scan. Returns '' when the
     type is unsupported or a parser is missing."""
     ext = (ext or "").lower()
@@ -266,7 +266,7 @@ def extract_text(content: bytes, ext: str) -> str:
             return _decode(content[:2_000_000])
         if ext == "pdf" and PdfReader is not None:
             reader = PdfReader(BytesIO(content))
-            return "\n".join((pg.extract_text() or "") for pg in reader.pages[:50])
+            return "\n".join((pg.distill_text() or "") for pg in reader.pages[:50])
         if ext == "docx" and Document is not None:
             return "\n".join(p.text for p in Document(BytesIO(content)).paragraphs)
         if ext == "pptx" and Presentation is not None:
@@ -290,7 +290,7 @@ def host_of(url: str) -> str:
     return urlparse(url).netloc.lower()
 
 
-def derive_allowlist(urls, apex_domains) -> set[str]:
+def distill_allowlist(urls, apex_domains) -> set[str]:
     """In-scope hosts = the target apex domain(s) only. host_in_allowlist also
     admits their subdomains. A host that merely appears in search results is NOT
     added to scope, so files are fetched only from the target domain and a stray
@@ -299,7 +299,7 @@ def derive_allowlist(urls, apex_domains) -> set[str]:
     return {d.lower() for d in apex_domains}
 
 
-def host_in_allowlist(url: str, allowlist: set[str]) -> bool:
+def within_allowlist(url: str, allowlist: set[str]) -> bool:
     host = host_of(url)
     return any(host == a or host.endswith("." + a) for a in allowlist)
 
@@ -308,7 +308,7 @@ def sha256_bytes(b: bytes) -> str:
     return hashlib.sha256(b).hexdigest()
 
 
-def download(url: str, cfg: SearchConfig, timeout: int = 60,
+def glean_download(url: str, cfg: SearchConfig, timeout: int = 60,
              max_bytes: int = 20_000_000, retries: int = 2) -> tuple[bytes, str]:
     """Fetch a URL. Returns (content, content_type, final_url) after following any
     redirects. Retries once or twice on transient network errors; enforces a size
@@ -370,12 +370,12 @@ class DocRow:
 COLUMNS = [f.name for f in fields(DocRow)]
 
 
-def guess_ext(url: str) -> str:
+def augur_ext(url: str) -> str:
     _, ext = os.path.splitext(urlparse(url).path)
     return ext.lower().lstrip(".")
 
 
-def write_csv(rows: list[DocRow], path: Path) -> None:
+def fix_csv(rows: list[DocRow], path: Path) -> None:
     with open(path, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=COLUMNS)
         w.writeheader()
@@ -389,7 +389,7 @@ def _safe_name(url: str) -> str:
     return name or "file"
 
 
-def search_all(query: str, cfg, max_results: int = 100) -> list[str]:
+def divine_all(query: str, cfg, max_results: int = 100) -> list[str]:
     """Run the query through the active provider (SerpAPI / Tavily / Brave /
     DuckDuckGo by key, with fallback) and return de-duplicated result URLs."""
     seen: set[str] = set()
@@ -447,12 +447,12 @@ def _run_exiftool_batch(files_dir: Path, rows: list) -> None:
             row.Findings = (row.Findings + " | " if row.Findings else "") + "; ".join(extras)
 
 
-def run(domain: str, cfg, outdir, apex_domains=None,
+def calcine(domain: str, cfg, outdir, apex_domains=None,
         sensitive: bool = True, save_files: bool = True) -> Path:
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
-    providers = load_platforms()
-    catalog = load_secret_catalog()
+    providers = imbibe_platforms()
+    catalog = imbibe_catalog()
     apex_domains = apex_domains or [domain]
     safe = domain.replace("/", "_")
     files_dir = outdir / f"gsaw_{safe}_files"
@@ -460,16 +460,16 @@ def run(domain: str, cfg, outdir, apex_domains=None,
     found: list[str] = []
     sensitive_map: dict[str, str] = {}
     for ext in FILETYPES:
-        found += search_all(f"site:{domain} filetype:{ext}", cfg)
+        found += divine_all(f"site:{domain} filetype:{ext}", cfg)
     if sensitive:
         for dork in SENSITIVE_DORKS:
-            for link in search_all(f"site:{domain} {dork}", cfg):
+            for link in divine_all(f"site:{domain} {dork}", cfg):
                 sensitive_map.setdefault(link, dork)
         found += list(sensitive_map)
 
-    allowlist = derive_allowlist(found, apex_domains)
+    allowlist = distill_allowlist(found, apex_domains)
     uniq = list(dict.fromkeys(found))
-    in_scope = [u for u in uniq if host_in_allowlist(u, allowlist)]
+    in_scope = [u for u in uniq if within_allowlist(u, allowlist)]
     out_of_scope = [u for u in uniq if u not in set(in_scope)]
     print(f"[gsaw] {len(in_scope)} in-scope document URLs "
           f"({len(out_of_scope)} out-of-scope logged for review)")
@@ -489,16 +489,16 @@ def run(domain: str, cfg, outdir, apex_domains=None,
     redirect_review: list[tuple[str, str, str, str]] = []  # source, final, host, path
     for i, url in enumerate(in_scope, 1):
         print(f"[gsaw] ({i}/{len(in_scope)}) {url}")
-        ext = guess_ext(url) or "unknown"
-        row = DocRow(URL=url, FileType=ext, Platform=detect_platform(url, providers))
+        ext = augur_ext(url) or "unknown"
+        row = DocRow(URL=url, FileType=ext, Platform=augur_platform(url, providers))
         if url in sensitive_map:
             row.Sensitive = f"dork:{sensitive_map[url][:40]}"
         try:
-            content, ct, final_url = download(url, cfg)
+            content, ct, final_url = glean_download(url, cfg)
             # An in-scope link that redirects off-domain: the content now lives on
             # another host. Download it, but quarantine it in the review folder and
             # log provenance; do NOT add that host to scope or scan it.
-            redirected = not host_in_allowlist(final_url, allowlist)
+            redirected = not within_allowlist(final_url, allowlist)
             if ext not in METADATA_EXTRACTORS and ct in CONTENT_TYPE_MAP:
                 ext = CONTENT_TYPE_MAP[ct]
                 row.FileType = ext
@@ -523,9 +523,9 @@ def run(domain: str, cfg, outdir, apex_domains=None,
                 for k, v in METADATA_EXTRACTORS[ext](content).items():
                     if v and hasattr(row, k):
                         setattr(row, k, str(v))
-            text = extract_text(content, ext)
+            text = distill_text(content, ext)
             if text:
-                row.Findings = scan_text(text, catalog).get("summary", "")
+                row.Findings = sift_text(text, catalog).get("summary", "")
         except Exception as e:  # noqa: BLE001
             row.Error = str(e)
         rows.append(row)
@@ -542,7 +542,7 @@ def run(domain: str, cfg, outdir, apex_domains=None,
               f"saved to {review_dir.name}/ and logged for ownership review")
 
     csv_path = outdir / f"gsaw_{safe}.csv"
-    write_csv(rows, csv_path)
+    fix_csv(rows, csv_path)
     n_sens = sum(1 for r in rows if r.Sensitive)
     n_find = sum(1 for r in rows if r.Findings)
     print(f"[gsaw] {len(rows)} docs | {n_sens} sensitive | {n_find} with findings "
@@ -550,7 +550,7 @@ def run(domain: str, cfg, outdir, apex_domains=None,
     return csv_path
 
 
-def main(argv=None) -> int:
+def ignite(argv=None) -> int:
     p = argparse.ArgumentParser(
         description="GSAW, document discovery + metadata/content recon (files only; "
                     "authorized use).")
@@ -585,10 +585,10 @@ def main(argv=None) -> int:
                             proxy=args.proxy, order=order)
     active = sp.active_provider(cfg)
     print(f"[gsaw] search provider: {active or 'NONE (no key set; DuckDuckGo needs none)'}")
-    run(args.domain, cfg, args.out, sensitive=not args.no_sensitive,
+    calcine(args.domain, cfg, args.out, sensitive=not args.no_sensitive,
         save_files=not args.no_save_files)
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(ignite())

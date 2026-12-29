@@ -8,39 +8,39 @@ import search_providers as sp
 class SummarizeTests(unittest.TestCase):
     def test_counts_all_unique_then_slices(self):
         items = ["a", "b", "c", "d", "e", "f", "g", "a"]  # 7 unique, one dup
-        count, samples = gsaw.summarize(items, max_samples=5)
+        count, samples = gsaw.reduce(items, max_samples=5)
         self.assertEqual(count, 7)          # the lineage bug reported 5 here
         self.assertEqual(samples, ["a", "b", "c", "d", "e"])
 
     def test_mask_hides_value(self):
-        self.assertIn("...", gsaw.mask("AKIAIOSFODNN7EXAMPLE"))
-        self.assertNotIn("IOSFODNN7", gsaw.mask("AKIAIOSFODNN7EXAMPLE"))
+        self.assertIn("...", gsaw.veil("AKIAIOSFODNN7EXAMPLE"))
+        self.assertNotIn("IOSFODNN7", gsaw.veil("AKIAIOSFODNN7EXAMPLE"))
 
 
 class CatalogTests(unittest.TestCase):
     def test_catalogs_load(self):
-        self.assertGreater(len(gsaw.load_platforms()), 10)
-        self.assertGreater(len(gsaw.load_secret_catalog()["categories"]), 5)
+        self.assertGreater(len(gsaw.imbibe_platforms()), 10)
+        self.assertGreater(len(gsaw.imbibe_catalog()["categories"]), 5)
 
     def test_detect_platform(self):
         self.assertEqual(
-            gsaw.detect_platform("https://acme.s3.amazonaws.com/x.pdf",
-                                 gsaw.load_platforms()), "AWS S3")
+            gsaw.augur_platform("https://acme.s3.amazonaws.com/x.pdf",
+                                 gsaw.imbibe_platforms()), "AWS S3")
         self.assertEqual(
-            gsaw.detect_platform("https://d123.cloudfront.net/x.pdf",
-                                 gsaw.load_platforms()), "AWS CloudFront")
+            gsaw.augur_platform("https://d123.cloudfront.net/x.pdf",
+                                 gsaw.imbibe_platforms()), "AWS CloudFront")
         self.assertEqual(
-            gsaw.detect_platform("https://example.com/x.pdf",
-                                 gsaw.load_platforms()), "")
+            gsaw.augur_platform("https://example.com/x.pdf",
+                                 gsaw.imbibe_platforms()), "")
 
 
 class ScanTests(unittest.TestCase):
     def test_scan_finds_osint_and_masks_secrets(self):
-        cat = gsaw.load_secret_catalog()
+        cat = gsaw.imbibe_catalog()
         text = ("contact a.b@corp.example.com and the box CORP\\jdoe at "
                 "10.0.0.5 using key AKIAIOSFODNN7EXAMPLE. The password is hunter2. "
                 "share: \\\\fileserver\\share\\q.docx")
-        res = gsaw.scan_text(text, cat)
+        res = gsaw.sift_text(text, cat)
         self.assertEqual(res["email"]["count"], 1)
         self.assertEqual(res["private_ipv4"]["count"], 1)
         self.assertEqual(res["ad_user"]["count"], 1)
@@ -50,7 +50,7 @@ class ScanTests(unittest.TestCase):
         self.assertIn("password", res["keywords"])
 
     def test_extract_text_plaintext(self):
-        self.assertIn("hello", gsaw.extract_text(b"hello world", "txt"))
+        self.assertIn("hello", gsaw.distill_text(b"hello world", "txt"))
 
 
 class CoreTests(unittest.TestCase):
@@ -60,24 +60,24 @@ class CoreTests(unittest.TestCase):
 
     def test_scope_allowlist(self):
         urls = ["https://docs.example.com/a.pdf", "https://evil.test/b.pdf"]
-        allow = gsaw.derive_allowlist(urls, ["example.com"])
+        allow = gsaw.distill_allowlist(urls, ["example.com"])
         # scope is the target apex only; a result host never widens it
         self.assertEqual(allow, {"example.com"})
         # target domain and its subdomains are in scope
-        self.assertTrue(gsaw.host_in_allowlist("https://docs.example.com/a.pdf", allow))
-        self.assertTrue(gsaw.host_in_allowlist("https://example.com/c.pdf", allow))
+        self.assertTrue(gsaw.within_allowlist("https://docs.example.com/a.pdf", allow))
+        self.assertTrue(gsaw.within_allowlist("https://example.com/c.pdf", allow))
         # an off-domain result host is rejected (the bug this guards against)
-        self.assertFalse(gsaw.host_in_allowlist("https://evil.test/b.pdf", allow))
+        self.assertFalse(gsaw.within_allowlist("https://evil.test/b.pdf", allow))
         # a look-alike suffix must not pass (notexample.com != example.com)
-        self.assertFalse(gsaw.host_in_allowlist("https://notexample.com/d.pdf", allow))
+        self.assertFalse(gsaw.within_allowlist("https://notexample.com/d.pdf", allow))
 
     def test_search_seam_no_keys_is_offline_empty(self):
         # order limited to a provider with no key -> nothing available, offline []
         cfg = sp.ProviderConfig(order=("serpapi",))
-        self.assertEqual(gsaw.search_all("site:x filetype:pdf", cfg), [])
+        self.assertEqual(gsaw.divine_all("site:x filetype:pdf", cfg), [])
 
     def test_guess_ext(self):
-        self.assertEqual(gsaw.guess_ext("https://x/a/b.PDF?z=1"), "pdf")
+        self.assertEqual(gsaw.augur_ext("https://x/a/b.PDF?z=1"), "pdf")
 
     def test_localpath_is_a_column(self):
         self.assertIn("LocalPath", gsaw.COLUMNS)
@@ -89,7 +89,7 @@ class SearchAllTests(unittest.TestCase):
         sp.search = lambda q, cfg=None, max_results=20: [
             {"link": "https://x/a"}, {"link": "https://x/a"}, {"link": "https://x/b"}]
         try:
-            out = gsaw.search_all("q", sp.ProviderConfig())
+            out = gsaw.divine_all("q", sp.ProviderConfig())
         finally:
             sp.search = orig
         self.assertEqual(out, ["https://x/a", "https://x/b"])
@@ -99,10 +99,10 @@ class RedirectTests(unittest.TestCase):
     def test_offdomain_redirect_is_quarantined(self):
         import tempfile
         from pathlib import Path
-        orig_search = gsaw.search_all
-        orig_dl = gsaw.download
+        orig_search = gsaw.divine_all
+        orig_dl = gsaw.glean_download
         try:
-            gsaw.search_all = (
+            gsaw.divine_all = (
                 lambda q, cfg:
                 ["https://example.com/stay.pdf", "https://example.com/go.pdf"]
                 if "filetype:pdf" in q else [])
@@ -112,9 +112,9 @@ class RedirectTests(unittest.TestCase):
                     return (b"%PDF go", "application/pdf",
                             "https://offsite.net/go.pdf")   # redirected off-domain
                 return (b"%PDF stay", "application/pdf", url)  # stays in scope
-            gsaw.download = fake_dl
+            gsaw.glean_download = fake_dl
             with tempfile.TemporaryDirectory() as d:
-                gsaw.run("example.com", None, d, apex_domains=["example.com"],
+                gsaw.calcine("example.com", None, d, apex_domains=["example.com"],
                          sensitive=False, save_files=True)
                 review = Path(d) / "gsaw_example.com_review"
                 files = Path(d) / "gsaw_example.com_files"
@@ -131,8 +131,8 @@ class RedirectTests(unittest.TestCase):
                 self.assertIn("offsite.net", txt)
                 self.assertIn("https://example.com/go.pdf", txt)
         finally:
-            gsaw.search_all = orig_search
-            gsaw.download = orig_dl
+            gsaw.divine_all = orig_search
+            gsaw.glean_download = orig_dl
 
 
 if __name__ == "__main__":
