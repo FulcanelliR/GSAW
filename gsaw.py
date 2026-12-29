@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# nemini confidite
 """
 GSAW, Google Search Attack Weapon, document discovery and metadata/content recon.
 
