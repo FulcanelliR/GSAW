@@ -34,6 +34,28 @@ class CatalogTests(unittest.TestCase):
                                  gsaw.imbibe_platforms()), "")
 
 
+class FiletypeGroupingTests(unittest.TestCase):
+    def test_buckets_cover_filetypes_exactly(self):
+        import itertools
+        u = list(itertools.chain.from_iterable(gsaw.FILETYPE_GROUPS.values()))
+        self.assertEqual(sorted(u), sorted(set(u)))        # no ext in two buckets
+        self.assertEqual(set(u), set(gsaw.FILETYPES))      # no omission / extra
+
+    def test_grouped_cuts_calls(self):
+        g = gsaw._filetype_queries("example.com", grouped=True)
+        pe = gsaw._filetype_queries("example.com", grouped=False)
+        self.assertEqual(len(g), len(gsaw.FILETYPE_GROUPS))  # one query per bucket
+        self.assertEqual(len(pe), len(gsaw.FILETYPES))       # one per extension
+        self.assertLess(len(g), len(pe))
+
+    def test_query_shapes(self):
+        g = gsaw._filetype_queries("example.com", grouped=True)
+        self.assertEqual(g[0], "site:example.com filetype:pdf")   # PDF rides solo
+        ored = [q for q in g if " OR " in q]
+        self.assertTrue(ored and all(q.startswith("site:example.com (filetype:")
+                                     for q in ored))
+
+
 class ScanTests(unittest.TestCase):
     def test_scan_finds_osint_and_masks_secrets(self):
         cat = gsaw.imbibe_catalog()

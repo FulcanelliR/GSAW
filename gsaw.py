@@ -81,6 +81,41 @@ FILETYPES = [
     "properties", "htpasswd", "git",
 ]
 
+# Bucketed filetype queries: one OR'd query per group instead of one per
+# extension, to cut provider calls (~48 -> 6). Grouped BY VOLUME so the high-hit
+# type (PDF) does not crowd the rare, high-value ones out of a single capped
+# result page: PDF rides alone, and the low-volume rare types (backups, keys,
+# configs, dbs) are grouped since each returns few results. The union MUST equal
+# FILETYPES (a test asserts it). Only true dork engines honor
+# "(filetype:a OR filetype:b)"; GSAW post-filters by URL extension regardless, so
+# a semantic provider that ignores the operator still yields usable results.
+FILETYPE_GROUPS = {
+    "pdf": ["pdf"],
+    "office": ["docx", "doc", "xls", "xlsx", "ppt", "pptx", "csv", "odt", "rtf", "txt"],
+    "archive": ["bak", "tar", "zip", "rar", "7z", "gz", "tgz", "old", "backup", "swp"],
+    "config": ["env", "config", "conf", "cfg", "ini", "yaml", "yml", "json", "xml",
+               "properties", "htpasswd"],
+    "data": ["sql", "db", "sqlite", "mdb", "accdb", "log"],
+    "keys": ["key", "pem", "p12", "pfx", "asc", "gpg", "pgp", "cer", "crt", "git"],
+}
+
+
+def _filetype_queries(domain, grouped):
+    """Filetype dork queries for one domain. grouped=True (default) emits one
+    OR'd query per FILETYPE_GROUPS bucket; grouped=False emits one query per
+    extension (exhaustive, more provider calls)."""
+    if not grouped:
+        return ["site:%s filetype:%s" % (domain, ext) for ext in FILETYPES]
+    out = []
+    for exts in FILETYPE_GROUPS.values():
+        if len(exts) == 1:
+            out.append("site:%s filetype:%s" % (domain, exts[0]))
+        else:
+            ors = " OR ".join("filetype:%s" % e for e in exts)
+            out.append("site:%s (%s)" % (domain, ors))
+    return out
+
+
 SENSITIVE_DORKS = [
     'intitle:"index of" "parent directory"',
     'filetype:env "DB_PASSWORD"',
@@ -448,7 +483,8 @@ def _run_exiftool_batch(files_dir: Path, rows: list) -> None:
 
 
 def calcine(domain: str, cfg, outdir, apex_domains=None,
-        sensitive: bool = True, save_files: bool = True) -> Path:
+        sensitive: bool = True, save_files: bool = True,
+        grouped: bool = True) -> Path:
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     providers = imbibe_platforms()
@@ -459,8 +495,8 @@ def calcine(domain: str, cfg, outdir, apex_domains=None,
 
     found: list[str] = []
     sensitive_map: dict[str, str] = {}
-    for ext in FILETYPES:
-        found += divine_all(f"site:{domain} filetype:{ext}", cfg)
+    for q in _filetype_queries(domain, grouped):
+        found += divine_all(q, cfg)
     if sensitive:
         for dork in SENSITIVE_DORKS:
             for link in divine_all(f"site:{domain} {dork}", cfg):
@@ -573,6 +609,9 @@ def ignite(argv=None) -> int:
     p.add_argument("--no-sensitive", action="store_true", help="Skip the dork pass.")
     p.add_argument("--no-save-files", action="store_true",
                    help="Do not save downloaded documents to disk (skips exiftool too).")
+    p.add_argument("--per-extension", action="store_true",
+                   help="Query each filetype separately (~48 provider calls) instead of "
+                        "the default grouped buckets (~6). Thorough but costs more credits.")
     args = p.parse_args(argv)
 
     order = tuple(e.strip() for e in args.engines.split(",") if e.strip()) or None
@@ -586,7 +625,7 @@ def ignite(argv=None) -> int:
     active = sp.active_provider(cfg)
     print(f"[gsaw] search provider: {active or 'NONE (no key set; DuckDuckGo needs none)'}")
     calcine(args.domain, cfg, args.out, sensitive=not args.no_sensitive,
-        save_files=not args.no_save_files)
+        save_files=not args.no_save_files, grouped=not args.per_extension)
     return 0
 
 
