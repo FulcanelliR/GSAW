@@ -350,7 +350,7 @@ def glean_download(url: str, cfg: SearchConfig, timeout: int = 60,
     cap by Content-Length and streaming. The proxy (cfg.proxy) applies to every hop."""
     if requests is None:
         raise RuntimeError("requests not installed")
-    headers = {"User-Agent": "Mozilla/5.0 (compatible; GSAW/1.0)"}
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"}
     last: Exception | None = None
     for attempt in range(retries + 1):
         try:
