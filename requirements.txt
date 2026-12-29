@@ -1,2 +1,8 @@
 requests
-beautifulsoup4
+beautifulsoup4      # imports as bs4
+pypdf               # PDF text + metadata
+python-docx         # imports as docx; .docx
+openpyxl            # .xlsx
+python-pptx         # imports as pptx; .pptx
+olefile             # legacy OLE (.doc/.xls/.ppt) metadata
+# exiftool (system binary, not pip) is optional: GPS/XMP/legacy-type metadata

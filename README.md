@@ -13,11 +13,30 @@ name/email enumerator.
 > publicly-reachable documents for a target you are authorized to assess. It does not
 > exploit anything. Review what it pulls before acting on it.
 
-## How it works
+## Search providers
 
-The same shared provider seam (`oracle.py`) as the rest of the kit: **SerpAPI, Serper,
-Firecrawl, TinyFish, Brave, Tavily, Exa, Parallel, DuckDuckGo, SearXNG**, keyed by the
-environment with automatic fallback.
+The same shared provider seam (`oracle.py`) as the rest of the kit. Set any one key and
+that provider is used; set several and they fall back in order. DuckDuckGo needs no key.
+Each key also accepts a `GSAW_<NAME>` alias (e.g. `GSAW_SERPAPI_KEY`).
+
+| Provider | Env var | Type |
+|---|---|---|
+| SerpAPI | `SERPAPI_KEY` | keyword / Google dork (honors `site:`/`filetype:`) |
+| Serper | `SERPER_API_KEY` | keyword / Google dork (honors operators) |
+| Firecrawl | `FIRECRAWL_API_KEY` | keyword / dork |
+| TinyFish | `TINYFISH_API_KEY` | keyword |
+| Brave | `BRAVE_API_KEY` | keyword |
+| Tavily | `TAVILY_API_KEY` | semantic (ignores `filetype:`) |
+| Exa | `EXA_API_KEY` | semantic / neural |
+| Parallel | `PARALLEL_API_KEY` | research API (no domain filter) |
+| DuckDuckGo | *(none - keyless)* | keyword fallback |
+| SearXNG | `SEARXNG_URL` | self-hosted meta-search |
+
+Only the true dork engines (SerpAPI/Serper/Brave/DuckDuckGo/SearXNG) honor
+`(filetype:a OR filetype:b)`; on the semantic ones GSAW post-filters results by URL
+extension instead.
+
+## How it works
 
 **Grouped filetype search (default).** Instead of one query per extension, GSAW groups
 the extensions into OR'd buckets by volume - PDF on its own, then archives, configs,
@@ -46,7 +65,8 @@ into the review folder and logged, never added to scope or scanned.
 ## Install
 
 ```bash
-pip install -r requirements.txt   # requests, beautifulsoup4
+pip install -r requirements.txt
+# requests, beautifulsoup4, pypdf, python-docx, openpyxl, python-pptx, olefile
 # optional: exiftool on PATH for GPS / XMP / legacy-type metadata
 ```
 
@@ -72,10 +92,8 @@ per-provider key flags (else env), `--proxy`, `--per-extension`, `--no-sensitive
 
 - **Public search only.** GSAW does not crawl document portals itself; that discovery is
   delegated to a crawler (FunnelWeb) when integrated into the larger pipeline.
-- **Grouped search depends on the provider honoring operators.** True dork engines
-  (SerpAPI/Serper/Brave/DuckDuckGo/SearXNG) honor `(filetype:a OR filetype:b)`; the
-  semantic engines (Tavily/Exa/Parallel) largely ignore `filetype:`, so GSAW post-filters
-  results by URL extension and coverage is looser there.
+- **Grouped search depends on the provider honoring operators** (see the providers note
+  above); on semantic engines coverage is looser, filtered client-side by extension.
 - **Metadata depth needs exiftool.** Without `exiftool` on PATH, only the native per-type
   extractors run (no GPS / XMP / legacy-type augmentation).
 - **Content scan is pattern-based.** The leak scan is catalog-driven
