@@ -301,26 +301,43 @@ def _searxng(query, cfg, max_results):
 
 
 def _serper(query, cfg, max_results):
-    # Serper (google.serper.dev): Google SERP as JSON. POST {q[, num]} with an
-    # X-API-KEY header. Honors site:/filetype: natively (Google-backed). The 'q'
-    # field and the organic[].{link,title,snippet} shape are confirmed from
-    # Serper's own dashboard sample; 'num' is community-documented (not in that
-    # sample), so it is best-effort only.
+    # Serper (google.serper.dev): Google SERP as JSON. POST {q, num, page} with an
+    # X-API-KEY header. Honors site:/filetype: natively (Google-backed). The free
+    # tier rejects num>10 (HTTP 400 'Query pattern not allowed for free accounts'),
+    # so request num<=10 and PAGINATE with the 1-based `page` param (pages are
+    # distinct), looping to max_results or a short/empty page. Works on free and paid
+    # tiers; SerpAPI is separate and unaffected (num=100 is fine on its tiers). The
+    # 'q'/organic[].{link,title,snippet} shape is confirmed from Serper's own
+    # dashboard sample; num/page are its pagination params. Each page is one API call.
     if not cfg.serper_key or requests is None:
         return False, []
-    try:
-        r = requests.post("https://google.serper.dev/search",
-                          json={"q": query, "num": min(100, max_results)},
-                          headers={"X-API-KEY": cfg.serper_key,
-                                   "Content-Type": "application/json"},
-                          timeout=30, proxies=_proxies(cfg))
-        r.raise_for_status()
-        data = r.json()
-    except Exception as e:  # noqa: BLE001
-        print(f"[search] serper error: {e}")
+    per_page = 10
+    pages = (max(1, max_results) + per_page - 1) // per_page
+    out, seen, ran = [], set(), False
+    for page in range(1, pages + 1):
+        try:
+            r = requests.post("https://google.serper.dev/search",
+                              json={"q": query, "num": per_page, "page": page},
+                              headers={"X-API-KEY": cfg.serper_key,
+                                       "Content-Type": "application/json"},
+                              timeout=30, proxies=_proxies(cfg))
+            r.raise_for_status()
+            data = r.json()
+        except Exception as e:  # noqa: BLE001
+            print(f"[search] serper error: {e}")
+            break
+        ran = True
+        organic = data.get("organic") or []
+        for i in organic:
+            link = i.get("link")
+            if link and link not in seen:
+                seen.add(link)
+                out.append(_norm(link, i.get("title"), i.get("snippet")))
+        if len(organic) < per_page or len(out) >= max_results:
+            break
+    if not ran:                 # first page failed -> unavailable, fall back
         return False, []
-    return True, [_norm(i.get("link"), i.get("title"), i.get("snippet"))
-                  for i in data.get("organic", []) if i.get("link")]
+    return True, out[:max_results]
 
 
 def _exa(query, cfg, max_results):

@@ -227,6 +227,44 @@ class AdapterTests(unittest.TestCase):
             sp.requests = orig
         self.assertEqual(fake.last, {})   # never called the network
 
+    def test_serper_paginates_with_num_le_10(self):
+        # serper free tier 400s on num>10, so the adapter must request num<=10 and
+        # page through (1-based) to reach max_results.
+        class PagingFake:
+            def __init__(self):
+                self.calls = []
+
+            def post(self, url, **kw):
+                page = kw["json"]["page"]
+                self.calls.append((kw["json"]["num"], page))
+                organic = ([{"link": f"https://x/p{page}n{j}", "title": "t",
+                             "snippet": "s"} for j in range(10)]
+                           if page <= 2 else [])
+                payload = {"organic": organic}
+
+                class R:
+                    status_code = 200
+                    headers = {}
+
+                    def raise_for_status(self):
+                        pass
+
+                    def json(self):
+                        return payload
+                return R()
+
+        fake = PagingFake()
+        orig = sp.requests
+        sp.requests = fake
+        try:
+            cfg = _only(serper_key="K")
+            res = sp.search("q", cfg, max_results=25, provider="serper")
+        finally:
+            sp.requests = orig
+        self.assertTrue(all(num <= 10 for num, _ in fake.calls))   # never num>10
+        self.assertEqual([p for _, p in fake.calls], [1, 2, 3])    # 1-based pages
+        self.assertEqual(len(res), 20)   # pages 1+2 full, page 3 empty stops it
+
 
 class BraveIntervalTests(unittest.TestCase):
     def test_interval_in_prime_seeded_range_and_3dp(self):
