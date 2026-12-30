@@ -158,7 +158,7 @@ def divine_translate(query: str) -> tuple[str, list[str]]:
     operator with a 400, so if stripping leaves an empty query, fall back to the
     domain's label -- never the literal 'site:' string. Google exact-match quotes
     are dropped too: the operator-less providers (tavily/exa/tinyfish/parallel)
-    have no quote syntax, and a quoted term like '"Acme"' only narrows a neural
+    have no quote syntax, and a quoted term like '"Full Lab"' only narrows a neural
     engine's recall, so the bare terms are kept."""
     raw = [d.strip('"').rstrip("/") for d in _SITE_RE.findall(query)]
     domains = [d.split("/")[0] for d in raw if d]        # domain only, drop any path
