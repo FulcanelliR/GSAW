@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="GSAW.webp" alt="GSAW Cover Art" width="100%" />
+</p>
+
 # GSAW
 
 `nemini confidite`

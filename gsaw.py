@@ -7,22 +7,12 @@ Files only: GSAW finds exposed documents for a target by search-engine dorking,
 downloads them, extracts their metadata, and scans their text for leaked intel.
 The employee/email side is LinkThief's job, not GSAW's.
 
-Lineage: g-findit (early 2025) -> GSAW 7.5 -> 10 -> 11 -> this rework. The dated,
-provable core is unchanged in intent: the filetype list, the sensitive-dork list,
-the multi-engine search, the download pipeline, and the exiftool metadata pass.
-
-What this rework changes, deliberately:
-  - No hardcoded keys. Every key comes from the environment or a CLI flag.
-  - Dead backends dropped: Google Custom Search (retired 2027-01-01) and Bing
-    (scraper dead since 2025). Search is SerpAPI-primary with DuckDuckGo, Brave
-    and SearXNG as backups, all behind one pluggable seam.
-  - Platform labelling is data-driven (platforms.json), not a hardcoded regex wall.
-  - Content scan is catalog-driven (secret_patterns.json) and counts correctly.
-    Detect-only: a found credential is never live-validated, and secret-kind
-    matches are masked by default.
-
-Discovery here is search-engine dorking only. In the Nigredo suite, crawl-based
-discovery is delegated to FunnelWeb; GSAW does not crawl document portals.
+Keys come from the environment or a CLI flag, never hardcoded. Search runs through
+one pluggable provider seam (SerpAPI, Serper, Brave, DuckDuckGo, SearXNG and the
+rest). Platform labelling is data-driven (platforms.json); the content scan is
+catalog-driven (secret_patterns.json), detect-only, and masks secret matches by
+default. Discovery is search-engine dorking only; crawl-based discovery is left to
+FunnelWeb in the larger suite.
 
 Author: Fulcanelli Rosetta
 License: GNU Affero General Public License v3.0 (AGPL-3.0). See LICENSE.
@@ -72,7 +62,7 @@ try:
 except Exception:
     olefile = None
 
-# Dated, provable core from the g-findit -> GSAW lineage.
+# Document and sensitive filetypes to search for.
 FILETYPES = [
     "pdf", "docx", "txt", "xls", "xlsx", "ppt", "pptx", "csv", "doc", "odt", "rtf",
     "bak", "tar", "zip", "rar", "7z", "gz", "tgz", "old", "backup", "swp",
@@ -166,11 +156,9 @@ def augur_platform(url: str, providers: dict) -> str:
 # --- Content scan (catalog-driven, counts correctly) --------------------------
 
 def reduce(items, max_samples: int = 5) -> tuple[int, list[str]]:
-    """De-duplicate ALL items first, then return (unique_count, first_samples).
-
-    The lineage bug counted only up to max_samples; this dedupes the whole list
-    before slicing, so the count is the true number of distinct items.
-    """
+    """De-duplicate ALL items, then return (unique_count, first_samples): dedupe
+    the whole list before slicing so the count is the true number of distinct
+    items, not just those up to max_samples."""
     unique = list(dict.fromkeys(items))
     return len(unique), unique[:max_samples]
 
