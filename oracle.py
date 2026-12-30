@@ -19,9 +19,9 @@ snippet}; callers scope-filter by host as they already do, which also cleans the
 soft include-domains providers.
 
 No hardcoded keys. Keys come from the environment:
-  SERPAPI_KEY, TAVILY_API_KEY, BRAVE_API_KEY (or GSAW_BRAVE_KEY), SEARXNG_URL,
+  SERPAPI_KEY, TAVILY_API_KEY, BRAVE_API_KEY, SEARXNG_URL,
   SERPER_API_KEY, EXA_API_KEY, PARALLEL_API_KEY, FIRECRAWL_API_KEY,
-  TINYFISH_API_KEY (the five new keys also accept a GSAW_<NAME> alias).
+  TINYFISH_API_KEY.
 
 This file is vendored verbatim into each tool so every tool runs standalone.
 
@@ -62,16 +62,15 @@ class OracleConfig:
     def __init__(self, serpapi_key="", tavily_key="", brave_key="", searxng_url="",
                  serper_key="", exa_key="", parallel_key="", firecrawl_key="",
                  tinyfish_key="", proxy="", order=None):
-        self.serpapi_key = serpapi_key or _env("SERPAPI_KEY", "GSAW_SERPAPI_KEY")
+        self.serpapi_key = serpapi_key or _env("SERPAPI_KEY")
         self.tavily_key = tavily_key or _env("TAVILY_API_KEY")
-        self.brave_key = brave_key or _env("BRAVE_API_KEY", "GSAW_BRAVE_KEY")
-        self.searxng_url = searxng_url or _env("SEARXNG_URL", "GSAW_SEARXNG_URL")
-        self.serper_key = serper_key or _env("SERPER_API_KEY", "GSAW_SERPER_KEY")
-        self.exa_key = exa_key or _env("EXA_API_KEY", "GSAW_EXA_KEY")
-        self.parallel_key = parallel_key or _env("PARALLEL_API_KEY", "GSAW_PARALLEL_KEY")
-        self.firecrawl_key = firecrawl_key or _env("FIRECRAWL_API_KEY",
-                                                   "GSAW_FIRECRAWL_KEY")
-        self.tinyfish_key = tinyfish_key or _env("TINYFISH_API_KEY", "GSAW_TINYFISH_KEY")
+        self.brave_key = brave_key or _env("BRAVE_API_KEY")
+        self.searxng_url = searxng_url or _env("SEARXNG_URL")
+        self.serper_key = serper_key or _env("SERPER_API_KEY")
+        self.exa_key = exa_key or _env("EXA_API_KEY")
+        self.parallel_key = parallel_key or _env("PARALLEL_API_KEY")
+        self.firecrawl_key = firecrawl_key or _env("FIRECRAWL_API_KEY")
+        self.tinyfish_key = tinyfish_key or _env("TINYFISH_API_KEY")
         self.proxy = proxy
         self.order = tuple(order) if order else DEFAULT_ORACLES
 
