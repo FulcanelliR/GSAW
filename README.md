@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="GSAW.webp" alt="GSAW Cover Art" width="100%" />
+  <img src="GSAW.gif" alt="GSAW Cover Art" width="100%" />
 </p>
 
 # GSAW
